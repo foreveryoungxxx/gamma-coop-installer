@@ -109,7 +109,10 @@ namespace GammaCoop
         }
 
         // SHA-1 of a text file with CRLF read as LF: the same mod unpacked by git with or without autocrlf is the same mod
-        static string Sha1Text(string file)
+        static string Sha1Text(string file) { string raw; return Sha1Text(file, out raw); }
+
+        // also the SHA-1 of the bytes as they are: builds made before 0.96 wrote raw hashes into files.manifest
+        static string Sha1Text(string file, out string raw)
         {
             byte[] b;
             using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536))
@@ -119,6 +122,7 @@ namespace GammaCoop
                 while (got < b.Length && (n = f.Read(b, got, b.Length - got)) > 0) got += n;
                 if (got < b.Length) Array.Resize(ref b, got);
             }
+            using (SHA1 h0 = SHA1.Create()) raw = Hex(h0.ComputeHash(b));
             int k = 0;
             for (int i = 0; i < b.Length; i++)
             {
@@ -181,7 +185,7 @@ namespace GammaCoop
                 done++;
                 if (aborted != null && aborted()) throw new OperationCanceledException();
                 if (prog != null) prog(mods.Count > 0 ? (double)done / mods.Count : 1.0, "список файлов модов: " + done + " / " + mods.Count);
-                if (mod == Coop.McmModName) continue;
+                if (mod == Coop.McmModName || mod == Coop.CoopMcmMod) continue;
                 string dir = System.IO.Path.Combine(modsDir, mod);
                 if (!Directory.Exists(dir)) continue;
                 try
@@ -299,10 +303,10 @@ namespace GammaCoop
                     if (f.Sha1.Length > 0 && f.Sha1 != "-")
                     {
                         // a text file: by content (a different size can be just CRLF against LF)
-                        string h;
-                        try { h = Sha1Text(System.IO.Path.Combine(dir, f.Path.Replace('/', '\\'))); }
+                        string h, raw;
+                        try { h = Sha1Text(System.IO.Path.Combine(dir, f.Path.Replace('/', '\\')), out raw); }
                         catch (IOException) { continue; }   // busy right now: not a proof of a broken file
-                        if (h != f.Sha1) { p.Hash++; Example(p, f.Path, "содержимое другое"); }
+                        if (h != f.Sha1 && raw != f.Sha1) { p.Hash++; Example(p, f.Path, "содержимое другое"); }
                     }
                     else if (sz != f.Size) { p.Size++; Example(p, f.Path, "размер " + sz + " вместо " + f.Size); }
                 }
@@ -585,7 +589,7 @@ namespace GammaCoop
             foreach (string m in mods)
             {
                 if (!ValidName(m)) { log("Имя мода не подходит, пропускаю: " + m); continue; }
-                if (m == McmModName) { log("Личные настройки не отправляю: " + m); continue; }
+                if (m == McmModName || m == CoopMcmMod) { log("Личные настройки не отправляю: " + m); continue; }
                 string dir = System.IO.Path.Combine(modsDir, m);
                 if (!Directory.Exists(dir)) { log("У хоста нет мода «" + m + "» — пропускаю"); continue; }
                 int before = names.Count;
@@ -681,7 +685,7 @@ namespace GammaCoop
                 if (mods.Count == 0 || fl == null) throw new Exception("файл починки пуст");
                 foreach (string m in mods)
                 {
-                    if (!ValidName(m) || m == McmModName) throw new Exception("в файле починки недопустимое имя мода: " + m);
+                    if (!ValidName(m) || m == McmModName || m == CoopMcmMod) throw new Exception("в файле починки недопустимое имя мода: " + m);
                     Dest(modsDir, m);
                 }
                 List<string> paths = new List<string>(), shas = new List<string>();

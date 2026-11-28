@@ -116,6 +116,7 @@ namespace GammaCoop
         public bool FullSync;       // [U] on a GAMMA without the CLI's mod list: the old full-install path (no rollback), then the build
         public bool Update;         // [U]: first bring GAMMA itself to the sender's version (pinned commits), then apply the build
         public string PackPath;     // the build file to use (null: the newest one found)
+        public bool CoopProfile = true;   // put the build into the separate MO2 profile "GAMMA Coop"
         public bool TakeKeys;       // also put the sender's key bindings into user.ltx / axr_options.ltx
         public PackPlan Plan;       // already verified build (null: verify inside the coop stage)
         public string RepairZip;    // a host's repair file (GAMMA_Coop_repair_*.zip) to apply instead of a build
@@ -264,10 +265,13 @@ namespace GammaCoop
             else if (type == "checksum")
             {
                 string st = S(d, "status");
+                // xrRazom replaces the game's exes with its own: those differ from stock on purpose
+                string fn = Path.GetFileName(S(d, "file").Replace('/', '\\'));
+                bool coopFile = Array.IndexOf(Coop.BinFiles, fn) >= 0;
                 lock (L)
                 {
                     chkTotal++;
-                    if (!string.Equals(st, "Ok", StringComparison.OrdinalIgnoreCase)) chkBad++;
+                    if (!coopFile && !string.Equals(st, "Ok", StringComparison.OrdinalIgnoreCase)) chkBad++;
                 }
             }
             else if (type == "sim")
@@ -734,11 +738,14 @@ namespace GammaCoop
             }
             a.Append(" --mod-list-path ").Append(Q(modList));
             a.Append(" --resume");   // without resume.txt the CLI only warns and starts from scratch
+            string gmm = Path.Combine(root, "GAMMA"), anm = Path.Combine(root, "Anomaly");
+            Coop.SaveOwnKeys(root, gmm, anm, log);
             int code = RunCli(a.ToString());
             if (abort != null) return false;
             bool ok; string err;
             lock (L) { ok = resSeen && resOk; err = resErr ?? lastErr; }
             if (!ok) { Fail(err ?? ("full-install завершился с кодом " + code)); return false; }
+            Coop.RestoreOwnKeys(root, gmm, anm, log);
             FullDone();
             return true;
         }
@@ -1006,7 +1013,7 @@ namespace GammaCoop
                     string anm = Path.Combine(root, "Anomaly"), gmm = Path.Combine(root, "GAMMA");
                     PackPlan fresh = Coop.Verify(pk.Path, anm, gmm, log, delegate (double f, string what) { pr(0.4 * f, what); }, ab);
                     if (fresh == null) return false;
-                    Coop.ApplyAndStore(pk.Path, fresh, anm, gmm, root, log, delegate (double f, string what) { pr(0.4 + 0.58 * f, what); }, ab, TakeKeys);
+                    Coop.ApplyAndStore(pk.Path, fresh, anm, gmm, root, log, delegate (double f, string what) { pr(0.4 + 0.58 * f, what); }, ab, TakeKeys, CoopProfile);
                 }
                 else
                     Coop.Install(pk.Path, Path.Combine(root, "Anomaly"), Path.Combine(root, "GAMMA"), root, log, pr, ab);

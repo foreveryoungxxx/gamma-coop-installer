@@ -67,6 +67,7 @@ namespace GammaCoop
         PackInfo hPack;
         PackPlan hPlan;
         bool hPreset;                  // the build file came from the launcher: "back" goes to the menu
+        bool hCoopProfile = true;      // [P] on the diff screen: build goes to the GAMMA Coop profile (true) or the current one
         bool hTakeKeys;                // [B] on the diff screen: also take the sender's key bindings
         bool simSame, simGammaDiff, simNoList;    // simulation switches for the diff screen (simNoList: no CLI list of installed mods -> no [U])
 
@@ -615,6 +616,7 @@ namespace GammaCoop
                 if (j.Res == null) { HubHome(); return; }
                 object[] o = (object[])j.Res;
                 hTakeKeys = false;
+                hCoopProfile = true;
                 ShowDiff(r, pi, (PackPlan)o[0], (PackDiff)o[1]);
             });
         }
@@ -680,6 +682,9 @@ namespace GammaCoop
                     p.Hot[ConsoleKey.U] = delegate () { ConfirmFullSync(r, pi, plan, d); };
                 }
             }
+            L(p, "Куда ставить: [P] кооп-профиль «GAMMA Coop» / основной профиль — сейчас: " + (hCoopProfile ? "КООП-ПРОФИЛЬ (основной не трогаю)" : "основной профиль (как раньше)"), hCoopProfile ? CText : CWarn);
+            keys = keys.Replace("[Esc]", "[P] Куда   [Esc]");
+            p.Hot[ConsoleKey.P] = delegate () { hCoopProfile = !hCoopProfile; ShowDiff(r, pi, plan, d); };
             if (pi.HasKeybinds)
             {
                 L(p, "Клавиши отправителя: [B] взять / не трогать — сейчас: " + (hTakeKeys ? "ВЗЯТЬ (твои старые клавиши уйдут в резерв)" : "не трогать"), hTakeKeys ? CWarn : CText);
@@ -780,6 +785,7 @@ namespace GammaCoop
             eng.PackPath = hPack.Path;
             eng.Plan = hPlan;
             eng.TakeKeys = hTakeKeys && hPack.HasKeybinds;
+            eng.CoopProfile = hCoopProfile;
             if (update) { eng.Update = true; eng.FullSync = hFull; }
             else
             {
@@ -1004,7 +1010,7 @@ namespace GammaCoop
             L(p, "Соберу файл починки из твоей игры (только чтение) — моды (" + mods.Count + "):", CText);
             LW(p, string.Join(", ", mods.ToArray()), Tone[7]);
             L(p, "", CText);
-            LW(p, "У друга эти папки модов целиком заменятся твоими (его старые уйдут в резерв). Личные настройки MCM в файл не попадают.", CMuted);
+            LW(p, "У друга эти папки модов целиком заменятся твоими (его старые уйдут в резерв). Настройки MCM тоже станут как у тебя, но клавиши MCM у друга останутся свои.", CMuted);
             p.Keys = "[Enter] Собрать   [Esc] Назад";
             p.OnEnter = delegate (int i)
             {

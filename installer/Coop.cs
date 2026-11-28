@@ -315,7 +315,7 @@ namespace GammaCoop
             {
                 if (line.Length < 2 || line[0] != '+') continue;
                 string n = line.Substring(1).TrimEnd();
-                if (n.EndsWith("_separator", StringComparison.OrdinalIgnoreCase) || stock.Contains(n) || r.Contains(n)) continue;
+                if (n.EndsWith("_separator", StringComparison.OrdinalIgnoreCase) || stock.Contains(n) || r.Contains(n) || n == CoopMcmMod) continue;
                 r.Add(n);
             }
             return r;
@@ -435,7 +435,7 @@ namespace GammaCoop
                         string bn = p.Substring(12);
                         if (Array.FindIndex(BinFiles, delegate (string b) { return string.Equals(b, bn, StringComparison.OrdinalIgnoreCase); }) < 0) throw new Exception("в сборке лишний файл в bin: " + p);
                     }
-                    else if (!p.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase) && p != "profile/modlist.txt" && p != "passport/modpack_maker_list.txt" && p != "keybinds/user_binds.txt" && p != "keybinds/mcm_keys.txt")
+                    else if (!p.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase) && p != "profile/modlist.txt" && p != "passport/modpack_maker_list.txt" && p != "keybinds/user_binds.txt" && p != "keybinds/mcm_keys.txt" && p != HostMcmEntry)
                         throw new Exception("в сборке неожиданный файл: " + p);
                 }
 
@@ -482,7 +482,7 @@ namespace GammaCoop
         }
 
         // ------------------------------------------------------------ step 2: apply (the first thing it does is the backup move)
-        public static void Apply(string zipPath, PackPlan plan, string anomaly, string gamma, string root, Action<string> log, Action<double, string> prog, Func<bool> aborted, bool takeKeys = false)
+        public static void Apply(string zipPath, PackPlan plan, string anomaly, string gamma, string root, Action<string> log, Action<double, string> prog, Func<bool> aborted, bool takeKeys = false, bool coopProfile = false)
         {
             List<string> remove = RemovedMods(root, plan);
             using (ZipArchive z = ZipFile.OpenRead(zipPath))
@@ -491,11 +491,12 @@ namespace GammaCoop
                 string binDir = System.IO.Path.Combine(anomaly, "bin");
                 string gdDir = System.IO.Path.Combine(anomaly, "gamedata");
                 string profile = ActiveProfile(gamma);
-                string ml = System.IO.Path.Combine(gamma, @"profiles\" + profile + @"\modlist.txt");
+                string curMl = System.IO.Path.Combine(gamma, @"profiles\" + profile + @"\modlist.txt");   // the receiver's own profile (before any switch)
+                string ml = coopProfile ? System.IO.Path.Combine(gamma, @"profiles\" + CoopProfile + @"\modlist.txt") : curMl;
                 Directory.CreateDirectory(modsDir);
                 Directory.CreateDirectory(binDir);
                 // the receiver's MCM file may live inside ANOMALY\gamedata, which is replaced as a whole: read it before that
-                string preAf = takeKeys ? FindMcmFile(gamma, anomaly, ml) : null;
+                string preAf = FindMcmFile(gamma, anomaly, curMl);
                 string preText = preAf != null ? Latin.GetString(File.ReadAllBytes(preAf)) : null;
                 Safety.GuardWrite(root, modsDir);   // the game folder itself is allowed and has no junction on the way
                 string stamp = System.IO.Path.Combine(root, @"GAMMA Coop\backup\" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
@@ -510,7 +511,7 @@ namespace GammaCoop
                     string md = System.IO.Path.Combine(modsDir, m);
                     if (Directory.Exists(md)) BackupMove(root, backupDir, md, true, ref bDirs, ref bFiles);
                 }
-                foreach (string m in remove)
+                if (!coopProfile) foreach (string m in remove)   // in the coop profile other profiles may still use those mods
                 {
                     string md = System.IO.Path.Combine(modsDir, m);
                     if (Directory.Exists(md)) { BackupMove(root, backupDir, md, true, ref bDirs, ref bFiles); log("Мод убран (в резерве): " + m); }
@@ -555,12 +556,109 @@ namespace GammaCoop
                 log("Распаковано файлов: " + copied);
 
                 // MO2 profile list (the old one is in the backup folder)
+                if (coopProfile) EnsureCoopProfile(gamma, root, profile, log);
                 Safety.GuardWrite(root, ml, false);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ml));
                 WriteEntry(z.GetEntry("profile/modlist.txt"), ml, plan.ShaByPath["profile/modlist.txt"]);
                 log("Записан список модов сборки: " + ml);
-                if (takeKeys) ApplyKeys(z, plan, anomaly, gamma, root, backupDir, ml, preAf, preText, log);
+                bool hostMcm = plan.ShaByPath.ContainsKey(HostMcmEntry);
+                if (takeKeys) ApplyKeys(z, plan, anomaly, gamma, root, backupDir, ml, preAf, preText, log, hostMcm, coopProfile);
+                if (hostMcm) ApplyHostMcm(z, plan, anomaly, gamma, root, backupDir, ml, preText, takeKeys, log, coopProfile);
+                if (coopProfile)
+                {
+                    if (File.Exists(CoopMcmFile(gamma))) AddCoopMcmToModlist(ml, log);
+                    SelectProfile(gamma, root, backupDir, CoopProfile, log);
+                }
             }
+        }
+
+        public const string HostMcmEntry = "mcm/axr_options.ltx";
+        public const string CoopProfile = "GAMMA Coop";
+        public const string CoopMcmMod = "GAMMA Coop - host MCM";
+
+        static string CoopMcmFile(string gamma) { return System.IO.Path.Combine(gamma, @"mods\" + CoopMcmMod + @"\gamedata\configs\axr_options.ltx"); }
+
+        // the separate MO2 profile: a copy of the files of the current one (modlist.txt comes from the build)
+        static void EnsureCoopProfile(string gamma, string root, string fromProfile, Action<string> log)
+        {
+            string dst = System.IO.Path.Combine(gamma, @"profiles\" + CoopProfile);
+            if (Directory.Exists(dst)) return;
+            string src = System.IO.Path.Combine(gamma, @"profiles\" + fromProfile);
+            Safety.GuardWrite(root, dst, false);
+            Directory.CreateDirectory(dst);
+            if (Directory.Exists(src))
+                foreach (string f in Directory.GetFiles(src))
+                {
+                    string name = System.IO.Path.GetFileName(f);
+                    if (string.Equals(name, "modlist.txt", StringComparison.OrdinalIgnoreCase)) continue;
+                    File.Copy(f, System.IO.Path.Combine(dst, name));
+                }
+            log("Создан профиль MO2 «" + CoopProfile + "» (настройки скопированы из «" + fromProfile + "»)");
+        }
+
+        // "+GAMMA Coop - host MCM" as the first mod line (the top = the highest priority), after a leading comment
+        static void AddCoopMcmToModlist(string ml, Action<string> log)
+        {
+            List<string> lines = new List<string>(File.ReadAllLines(ml, Encoding.UTF8));
+            foreach (string l in lines) if (l.TrimEnd() == "+" + CoopMcmMod) return;
+            int at = 0;
+            while (at < lines.Count && lines[at].StartsWith("#")) at++;
+            lines.Insert(at, "+" + CoopMcmMod);
+            File.WriteAllText(ml, string.Join("\r\n", lines.ToArray()) + "\r\n", new UTF8Encoding(false));
+            log("В список модов профиля добавлен «" + CoopMcmMod + "» (самый приоритетный)");
+        }
+
+        // ModOrganizer.ini: selected_profile=@ByteArray(name); only that line changes, the old file is copied into the backup
+        static void SelectProfile(string gamma, string root, string backupDir, string name, Action<string> log)
+        {
+            string ini = System.IO.Path.Combine(gamma, "ModOrganizer.ini");
+            string text = "";
+            if (File.Exists(ini))
+            {
+                string rootFull = System.IO.Path.GetFullPath(root).TrimEnd('\\') + "\\";
+                string dest = System.IO.Path.Combine(backupDir, System.IO.Path.GetFullPath(ini).Substring(rootFull.Length));
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
+                File.Copy(ini, dest, true);
+                text = Latin.GetString(File.ReadAllBytes(ini));
+            }
+            string line = "selected_profile=@ByteArray(" + name + ")";
+            System.Text.RegularExpressions.Regex rx = new System.Text.RegularExpressions.Regex("^selected_profile=[^\r\n]*", System.Text.RegularExpressions.RegexOptions.Multiline);
+            if (rx.IsMatch(text)) text = rx.Replace(text, line, 1);
+            else if (text.IndexOf("[General]", StringComparison.Ordinal) >= 0) text = text.Replace("[General]", "[General]\r\n" + line);
+            else text = "[General]\r\n" + line + "\r\n" + text;
+            Safety.GuardWrite(root, ini, false);
+            File.WriteAllBytes(ini, Latin.GetBytes(text));
+            log("MO2 переключён на профиль «" + name + "» (ModOrganizer.ini, старый файл в резерве)");
+        }
+
+        // the host's MCM values replace the receiver's; the receiver keeps own MCM keys unless the host's keys were asked for
+        static void ApplyHostMcm(ZipArchive z, PackPlan plan, string anomaly, string gamma, string root, string backupDir, string modlistFile, string preText, bool takeKeys, Action<string> log, bool coop = false)
+        {
+            string host = EntryText(z, plan, HostMcmEntry);
+            string own = (!takeKeys && preText != null) ? ExtractMcmKeys(preText) : "";
+            string text = own.Length > 0 ? MergeMcm(host, own) : host;
+            if (coop)
+            {
+                string cf = CoopMcmFile(gamma);
+                int c0 = 0, c1 = 0;
+                if (File.Exists(cf)) BackupMove(root, backupDir, cf, false, ref c0, ref c1);
+                Safety.GuardWrite(root, cf, false);
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(cf));
+                File.WriteAllBytes(cf, Latin.GetBytes(text));
+                log("Настройки MCM хоста записаны в отдельный мод коопа: " + cf + (own.Length > 0 ? " (клавиши MCM остались свои)" : ""));
+                return;
+            }
+            string af = FindMcmFile(gamma, anomaly, modlistFile);
+            if (af == null) af = System.IO.Path.Combine(gamma, @"overwrite\gamedata\configs\axr_options.ltx");
+            bool inGd = System.IO.Path.GetFullPath(af).StartsWith(System.IO.Path.GetFullPath(System.IO.Path.Combine(anomaly, "gamedata")) + "\\", StringComparison.OrdinalIgnoreCase);
+            int d0 = 0, f0 = 0;
+            // inside gamedata the original is already in the backup; after ApplyKeys (takeKeys) the old one is there too
+            bool moved = takeKeys && plan.ShaByPath.ContainsKey("keybinds/mcm_keys.txt");
+            if (File.Exists(af) && !inGd && !moved) BackupMove(root, backupDir, af, false, ref d0, ref f0);
+            Safety.GuardWrite(root, af, false);
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(af));
+            File.WriteAllBytes(af, Latin.GetBytes(text));
+            log("Настройки MCM хоста записаны в " + af + (own.Length > 0 ? " (клавиши MCM остались свои)" : ""));
         }
 
         // ------------------------------------------------------------ key bindings (optional part of a build)
@@ -749,8 +847,15 @@ namespace GammaCoop
             {
                 if (File.Exists(modlistFile))
                 {
-                    bool on = false;
-                    foreach (string l in File.ReadAllLines(modlistFile, Encoding.UTF8)) if (l.TrimEnd() == "+" + McmModName) on = true;
+                    bool on = false, coopOn = false;
+                    foreach (string l in File.ReadAllLines(modlistFile, Encoding.UTF8))
+                    {
+                        if (l.TrimEnd() == "+" + McmModName) on = true;
+                        if (l.TrimEnd() == "+" + CoopMcmMod) coopOn = true;
+                    }
+                    // the coop profile's own MCM mod wins: it is the top one, and MCM writes the player's changes there
+                    string cf = CoopMcmFile(gamma);
+                    if (coopOn && File.Exists(cf)) return cf;
                     string f = System.IO.Path.Combine(gamma, @"mods\" + McmModName + @"\" + rel);
                     if (on && File.Exists(f)) return f;
                 }
@@ -774,7 +879,7 @@ namespace GammaCoop
             return Latin.GetString(b);
         }
 
-        static void ApplyKeys(ZipArchive z, PackPlan plan, string anomaly, string gamma, string root, string backupDir, string modlistFile, string preAf, string preText, Action<string> log)
+        static void ApplyKeys(ZipArchive z, PackPlan plan, string anomaly, string gamma, string root, string backupDir, string modlistFile, string preAf, string preText, Action<string> log, bool hostMcm = false, bool coop = false)
         {
             int d0 = 0, f0 = 0;
             string binds = EntryText(z, plan, "keybinds/user_binds.txt");
@@ -789,6 +894,17 @@ namespace GammaCoop
                 log("Клавиши отправителя записаны в " + ul + " (старый файл в резерве)");
             }
             string mcm = EntryText(z, plan, "keybinds/mcm_keys.txt");
+            if (mcm != null && coop)
+            {
+                if (hostMcm) return;   // ApplyHostMcm writes the host's whole file (with its keys) into the coop MCM mod
+                string cf = CoopMcmFile(gamma);
+                if (File.Exists(cf)) BackupMove(root, backupDir, cf, false, ref d0, ref f0);
+                Safety.GuardWrite(root, cf, false);
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(cf));
+                File.WriteAllBytes(cf, Latin.GetBytes(MergeMcm(preText != null ? preText : "", mcm)));
+                log("Клавиши MCM отправителя записаны в мод коопа: " + cf);
+                return;
+            }
             if (mcm != null)
             {
                 string af = FindMcmFile(gamma, anomaly, modlistFile);
@@ -802,11 +918,75 @@ namespace GammaCoop
                 }
                 else if (preAf != null) { af = preAf; cur = preText; }   // it was inside the replaced gamedata and the build has none
                 else af = System.IO.Path.Combine(gamma, @"overwrite\gamedata\configs\axr_options.ltx");
+                if (hostMcm) return;   // the old file is in the backup; ApplyHostMcm writes the host's whole file (with its keys)
                 Safety.GuardWrite(root, af, false);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(af));
                 File.WriteAllBytes(af, Latin.GetBytes(MergeMcm(cur, mcm)));
                 log("Клавиши MCM отправителя записаны в " + af + " (старый файл в резерве)");
             }
+        }
+
+        // ------------------------------------------------------------ the player's own keys across a full install
+        static string OwnKeysDir(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\my_keys"); }
+
+        static string CurrentModlist(string gamma) { return System.IO.Path.Combine(gamma, @"profiles\" + ActiveProfile(gamma) + @"\modlist.txt"); }
+
+        // before a full install: remember the player's binds and MCM keys. A save left by an unfinished install is kept
+        // as it is, because by now the files may already be the reset ones.
+        public static void SaveOwnKeys(string root, string gamma, string anomaly, Action<string> log)
+        {
+            try
+            {
+                string dir = OwnKeysDir(root);
+                if (Directory.Exists(dir)) { log("Свои клавиши уже сохранены прошлым запуском: " + dir); return; }
+                string binds = "", mcm = "";
+                string ul = System.IO.Path.Combine(anomaly, @"appdata\user.ltx");
+                if (File.Exists(ul)) binds = ExtractUserBinds(Latin.GetString(File.ReadAllBytes(ul)));
+                string af = FindMcmFile(gamma, anomaly, CurrentModlist(gamma));
+                if (af != null) mcm = ExtractMcmKeys(Latin.GetString(File.ReadAllBytes(af)));
+                if (binds.Length == 0 && mcm.Length == 0) { log("Своих клавиш нет (новая установка)"); return; }
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(System.IO.Path.Combine(dir, "user_binds.txt"), Latin.GetBytes(binds));
+                File.WriteAllBytes(System.IO.Path.Combine(dir, "mcm_keys.txt"), Latin.GetBytes(mcm));
+                log("Свои клавиши сохранены в " + dir);
+            }
+            catch (Exception e) { log("Свои клавиши не сохранены: " + e.Message); }
+        }
+
+        // after the full install: put them back (old files get a .before-keys copy) and forget the save
+        public static void RestoreOwnKeys(string root, string gamma, string anomaly, Action<string> log)
+        {
+            string dir = OwnKeysDir(root);
+            if (!Directory.Exists(dir)) return;
+            try
+            {
+                string bf = System.IO.Path.Combine(dir, "user_binds.txt"), mf = System.IO.Path.Combine(dir, "mcm_keys.txt");
+                string binds = File.Exists(bf) ? Latin.GetString(File.ReadAllBytes(bf)) : "";
+                string mcm = File.Exists(mf) ? Latin.GetString(File.ReadAllBytes(mf)) : "";
+                if (binds.Trim().Length > 0)
+                {
+                    string ul = System.IO.Path.Combine(anomaly, @"appdata\user.ltx");
+                    string cur = File.Exists(ul) ? Latin.GetString(File.ReadAllBytes(ul)) : "";
+                    if (cur.Length > 0) File.Copy(ul, ul + ".before-keys", true);
+                    Safety.GuardWrite(root, ul, false);
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ul));
+                    File.WriteAllBytes(ul, Latin.GetBytes(MergeUserBinds(cur, binds)));
+                    log("Свои бинды возвращены в " + ul);
+                }
+                if (mcm.Trim().Length > 0)
+                {
+                    string af = FindMcmFile(gamma, anomaly, CurrentModlist(gamma));
+                    string cur = "";
+                    if (af != null) { cur = Latin.GetString(File.ReadAllBytes(af)); File.Copy(af, af + ".before-keys", true); }
+                    else af = System.IO.Path.Combine(gamma, @"overwrite\gamedata\configs\axr_options.ltx");
+                    Safety.GuardWrite(root, af, false);
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(af));
+                    File.WriteAllBytes(af, Latin.GetBytes(MergeMcm(cur, mcm)));
+                    log("Свои клавиши MCM возвращены в " + af);
+                }
+                Directory.Delete(dir, true);
+            }
+            catch (Exception e) { log("Свои клавиши не возвращены (сохранены в " + dir + "): " + e.Message); }
         }
 
         // keep the build for later repairs (newest 3 in root\GAMMA Coop\builds)
@@ -834,9 +1014,9 @@ namespace GammaCoop
             catch (Exception ex) { log("Не удалось сохранить копию сборки (она уже применена): " + ex.Message); }
         }
 
-        public static void ApplyAndStore(string zipPath, PackPlan plan, string anomaly, string gamma, string root, Action<string> log, Action<double, string> prog, Func<bool> aborted, bool takeKeys = false)
+        public static void ApplyAndStore(string zipPath, PackPlan plan, string anomaly, string gamma, string root, Action<string> log, Action<double, string> prog, Func<bool> aborted, bool takeKeys = false, bool coopProfile = false)
         {
-            Apply(zipPath, plan, anomaly, gamma, root, log, prog, aborted, takeKeys);
+            Apply(zipPath, plan, anomaly, gamma, root, log, prog, aborted, takeKeys, coopProfile);
             if (aborted()) return;
             StoreBuild(root, zipPath, log);
         }
@@ -1097,6 +1277,8 @@ namespace GammaCoop
                     names.Add("keybinds/mcm_keys.txt"); srcs.Add(kf); hasKeys = true;
                 }
                 log("Клавиши: user.ltx " + (binds.Length > 0 ? "есть" : "нет") + ", MCM " + (mk.Length > 0 ? af : "нет"));
+                // the host's whole MCM settings: different MCM values between players cause desyncs
+                if (af != null) { names.Add(HostMcmEntry); srcs.Add(af); log("Настройки MCM хоста: " + af); }
             }
             catch (Exception ex) { log("Клавиши в сборку не попали: " + ex.Message); }
 
