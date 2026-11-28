@@ -663,6 +663,9 @@ namespace GammaCoop
             L(p, ModsLine("Убрать (уйдут в резерв)", d.Remove), d.Remove.Count > 0 ? CWarn : CMuted);
             L(p, ModsLine("Без изменений", d.Keep), CMuted);
             L(p, "Файлы игры: bin — " + (d.BinChanged ? "изменятся" : "как были") + ", gamedata — " + (d.GdChanged ? "изменятся" : "как были") + ", список модов профиля — заменится", CText);
+            int cfgCount = 0;
+            foreach (string cp in plan.Paths) if (cp.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) cfgCount++;
+            if (cfgCount > 0) L(p, "Настройки модов хоста: " + cfgCount + " файлов (заменятся только отличающиеся)", CText);
             string keys = "[Enter] Применить   [Esc] Назад";
             if (d.GammaDiff.Count == 0) L(p, "База GAMMA: такая же, как у отправителя ✓", COk);
             else

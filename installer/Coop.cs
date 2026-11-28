@@ -435,6 +435,12 @@ namespace GammaCoop
                         string bn = p.Substring(12);
                         if (Array.FindIndex(BinFiles, delegate (string b) { return string.Equals(b, bn, StringComparison.OrdinalIgnoreCase); }) < 0) throw new Exception("в сборке лишний файл в bin: " + p);
                     }
+                    else if (p.StartsWith("configs/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string rest = p.Substring(8);
+                        int sl = rest.IndexOf('/');
+                        if (sl <= 0 || sl == rest.Length - 1 || !ValidName(rest.Substring(0, sl))) throw new Exception("в сборке недопустимый путь настроек: " + p);
+                    }
                     else if (!p.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase) && p != "profile/modlist.txt" && p != "passport/modpack_maker_list.txt" && p != "keybinds/user_binds.txt" && p != "keybinds/mcm_keys.txt" && p != HostMcmEntry)
                         throw new Exception("в сборке неожиданный файл: " + p);
                 }
@@ -453,6 +459,7 @@ namespace GammaCoop
                     // reject bad paths (zip-slip) before anything is deleted
                     string pp = paths[i];
                     if (pp.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) Dest(modsDir, pp.Substring(5));
+                    else if (pp.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) Dest(modsDir, pp.Substring(8));
                     else if (pp.StartsWith("anomaly/bin/", StringComparison.OrdinalIgnoreCase)) Dest(binDir, pp.Substring(12));
                     else if (pp.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase)) Dest(gdDir, pp.Substring(17));
                     done += plan.Sizes[i];
@@ -554,6 +561,7 @@ namespace GammaCoop
                     if (f - lastP > 0.005) { lastP = f; prog(f, "распаковка"); }
                 }
                 log("Распаковано файлов: " + copied);
+                if (!ApplyHostConfigs(z, plan, modsDir, root, backupDir, log, prog, aborted)) return;
 
                 // MO2 profile list (the old one is in the backup folder)
                 if (coopProfile) EnsureCoopProfile(gamma, root, profile, log);
@@ -570,6 +578,53 @@ namespace GammaCoop
                     SelectProfile(gamma, root, backupDir, CoopProfile, log);
                 }
             }
+        }
+
+        // the host's text configs of stock mods ("configs/<mod>/<path>"): only files that differ are replaced (old ones go to the backup folder).
+        // false = aborted
+        static bool ApplyHostConfigs(ZipArchive z, PackPlan plan, string modsDir, string root, string backupDir, Action<string> log, Action<double, string> prog, Func<bool> aborted)
+        {
+            int total = 0;
+            foreach (string p in plan.Paths) if (p.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) total++;
+            if (total == 0) return true;
+            int repl = 0, added = 0, same = 0, noMod = 0, k = 0, d0 = 0, f0 = 0;
+            List<string> changed = new List<string>();
+            MoveLog = new List<string[]>();
+            try
+            {
+                for (int i = 0; i < plan.Paths.Count; i++)
+                {
+                    string p = plan.Paths[i];
+                    if (!p.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (aborted()) return false;
+                    k++;
+                    if (k % 50 == 0) prog((double)k / total, "настройки модов хоста");
+                    string rest = p.Substring(8);
+                    string mod = rest.Substring(0, rest.IndexOf('/'));
+                    if (!Directory.Exists(System.IO.Path.Combine(modsDir, mod))) { noMod++; continue; }
+                    string dest = Dest(modsDir, rest);
+                    bool exists = File.Exists(dest);
+                    if (exists)
+                    {
+                        string have;
+                        using (FileStream fs = new FileStream(dest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) have = Sha(fs);
+                        if (have == plan.Shas[i]) { same++; continue; }
+                        BackupMove(root, backupDir, dest, false, ref d0, ref f0);
+                    }
+                    Safety.GuardWrite(root, dest, false);
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
+                    WriteEntry(z.GetEntry(p), dest, plan.Shas[i]);
+                    if (exists) { repl++; if (!changed.Contains(mod)) changed.Add(mod); } else added++;
+                }
+            }
+            finally { MoveLog = null; }
+            log("Настройки модов хоста: заменено " + repl + ", добавлено " + added + ", совпало " + same + ", нет мода " + noMod);
+            if (changed.Count > 0)
+            {
+                int show = Math.Min(20, changed.Count);
+                log("  Заменены настройки в модах: " + string.Join(", ", changed.GetRange(0, show).ToArray()) + (changed.Count > show ? " и ещё " + (changed.Count - show) : ""));
+            }
+            return true;
         }
 
         public const string HostMcmEntry = "mcm/axr_options.ltx";
@@ -1254,6 +1309,28 @@ namespace GammaCoop
             names.Add("profile/modlist.txt"); srcs.Add(ml);
             string mm = System.IO.Path.Combine(passportDir, "modpack_maker_list.txt");
             if (File.Exists(mm)) { names.Add("passport/modpack_maker_list.txt"); srcs.Add(mm); }
+            // text configs of ALL other enabled mods: xrRazom refuses a join when they differ, and stock mods are downloaded in their newest version
+            {
+                HashSet<string> skipCfg = new HashSet<string>(CustomMods(ml, passportDir), StringComparer.OrdinalIgnoreCase);
+                skipCfg.Add(McmModName); skipCfg.Add(CoopMcmMod);
+                int cfgN = 0; long cfgB = 0;
+                foreach (string m in Integrity.EnabledMods(ml))
+                {
+                    if (skipCfg.Contains(m) || !ValidName(m)) continue;
+                    string gdm = System.IO.Path.Combine(gamma, @"mods\" + m + @"\gamedata");
+                    if (!Directory.Exists(gdm)) continue;
+                    string mdir = System.IO.Path.Combine(gamma, @"mods\" + m);
+                    foreach (string f in Directory.GetFiles(gdm, "*", SearchOption.AllDirectories))
+                    {
+                        string ext = System.IO.Path.GetExtension(f).ToLowerInvariant();
+                        if (ext != ".ltx" && ext != ".script" && ext != ".xml") continue;
+                        names.Add("configs/" + m + "/" + f.Substring(mdir.Length + 1).Replace('\\', '/')); srcs.Add(f);
+                        cfgN++;
+                        try { cfgB += new FileInfo(f).Length; } catch (Exception) { }
+                    }
+                }
+                log("Настройки модов хоста (ltx/script/xml): файлов " + cfgN + ", " + (cfgB / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " МБ");
+            }
             if (missing.Count > 0) throw new Exception("Не найдено у хоста:\n  " + string.Join("\n  ", missing.ToArray()));
 
             // optional: key bindings of the sender (generated into a temp folder, packed like any other file)
