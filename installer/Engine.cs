@@ -202,6 +202,7 @@ namespace GammaCoop
         static int StageOf(string name)
         {
             if (name.StartsWith("Кооп-пакет")) return 7;
+            if (name.StartsWith("База GAMMA")) return 3;
             if (name.StartsWith("vc_redist")) return 8;
             string n = name.ToLowerInvariant().Replace("_", "").Replace("-", "").Replace(" ", "");
             if (n.Contains("stalkergamma") || n.Contains("gammalargefiles") || n.Contains("teivazanomalygunslinger") || n.Contains("gammasetup")) return 3;
@@ -711,8 +712,24 @@ namespace GammaCoop
             return true;
         }
 
+        // before the CLI: GAMMA\downloads must already hold the commits it is going to extract (the official launcher's clone, or the host's
+        // base file), otherwise it downloads ~6 GB from GitHub. Never fatal: if anything fails the CLI does its usual job.
+        bool StageBase()
+        {
+            try
+            {
+                Action<double, string> pr = delegate (double f, string w) { Progress("База GAMMA", "Extract", f, 0, 0, false, 0, 0, f >= 1.0, 3); };
+                string bz = null;
+                try { bz = Coop.PickBaseZip(Finder.FindBaseFiles(root, appDir), pass.Repos); } catch (Exception) { }
+                Coop.PrepareBase(root, pass.Repos, bz, log, pr, delegate () { return abort != null; });
+            }
+            catch (Exception e) { log("База GAMMA: не подготовлена — " + e.Message + " (CLI скачает сам)"); }
+            return abort == null;
+        }
+
         bool StageInstall()
         {
+            if (!StageBase()) return false;
             if (!cacheMeasured)
             {
                 long sz = 0;
@@ -799,12 +816,8 @@ namespace GammaCoop
             Dictionary<string, string> r = new Dictionary<string, string>(Coop.PassportRepos(Path.Combine(appDir, "passport")));
             foreach (string repo in UpdateGuard.Repos)
             {
-                try
-                {
-                    string f = Path.Combine(root, @"cache\" + repo + ".applied-commit");
-                    if (File.Exists(f)) { string s = File.ReadAllText(f).Trim(); if (s.Length == 40) r[repo] = s; }
-                }
-                catch (Exception) { }
+                string s = Coop.InstalledCommit(Path.Combine(root, "GAMMA"), repo);   // CLI marker (GAMMA\downloads) or the official launcher's clone, the newer one
+                if (s != null) r[repo] = s;
             }
             return r;
         }
@@ -868,6 +881,7 @@ namespace GammaCoop
                 Fail("Обновить GAMMA по частям нельзя: нет списка установленных модов (его пишет только полная установка этим установщиком). Применяй сборку без [U].");
                 return false;
             }
+            if (!StageBase()) { StopModList(); return false; }   // before the guard: it needs the right "applied commit" markers
             if (!PrepareGuard()) { StopModList(); return false; }
             StringBuilder a = new StringBuilder("update apply --json --preserve-user-settings --preserve-mcm-settings");
             if (File.Exists(Path.Combine(root, @"GAMMA\resume.txt"))) a.Append(" --resume");
@@ -1301,6 +1315,9 @@ namespace GammaCoop
             lock (L) { St[2] = "skip"; St[5] = "skip"; St[6] = "skip"; }
             e.Add(Raw(3.4, "{\"type\":\"log\",\"level\":\"Information\",\"message\":\"Обновление: 2 репозитория и 4 мода отличаются, Anomaly не трогаю\"}"));
             double t = 3.5;
+            e.Add(Raw(t, "{\"type\":\"log\",\"level\":\"Information\",\"message\":\"База GAMMA: беру из твоей установки GAMMA — без интернета\"}"));
+            for (int k = 1; k <= 4; k++) e.Add(Prg(t + k * 0.5, "База GAMMA", "Extract", k / 4.0, 0, 0, 0, 0, false));
+            t += 2.5;
             string[] repos = { "Stalker_GAMMA", "gamma_large_files_v2" };
             for (int i = 0; i < repos.Length; i++)
             {

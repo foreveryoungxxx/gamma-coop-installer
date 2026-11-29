@@ -332,7 +332,7 @@ namespace GammaCoop
             if (Directory.Exists(System.IO.Path.Combine(root, prof))) pl.Dirs.Add(prof);
             List<string> single = new List<string>(outside);
             single.Add(@"GAMMA\ModOrganizer.ini"); single.Add(@"GAMMA\version.txt");
-            foreach (string repo in Repos) single.Add(@"cache\" + repo + ".applied-commit");
+            foreach (string repo in Repos) single.Add(@"GAMMA\downloads\" + repo + ".applied-commit");
             foreach (string rel in single)
             {
                 if (File.Exists(System.IO.Path.Combine(root, rel))) pl.Files.Add(rel); else pl.NewFiles.Add(rel);

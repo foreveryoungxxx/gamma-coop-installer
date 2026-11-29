@@ -201,7 +201,7 @@ namespace GammaCoop
             WF(g, @"GAMMA\profiles\G.A.M.M.A\settings.ini", "[a]\r\n");
             WF(g, @"GAMMA\version.txt", "920");
             WF(g, @"ANOMALY\gamedata\p.ltx", "old patch\r\n");
-            WF(g, @"cache\Stalker_GAMMA.applied-commit", A);
+            WF(g, @"GAMMA\downloads\Stalker_GAMMA.applied-commit", A);
             string json = "[{\"dlLink\":\"https://www.moddb.com/addons/start/1\",\"instructions\":[],\"patch\":\"Auth\",\"addonName\":\"Alpha\",\"modDbUrl\":\"u1\",\"zipName\":\"z1.7z\",\"md5ModDb\":\"m1\"},"
                 + "{\"dlLink\":\"https://www.moddb.com/addons/start/2\",\"instructions\":[],\"patch\":\"Auth2\",\"addonName\":\"Beta\",\"modDbUrl\":\"u2\",\"zipName\":\"z2.7z\",\"md5ModDb\":\"m2\"},"
                 + "{\"dlLink\":\"https://www.moddb.com/addons/start/3\",\"instructions\":[\"x\\\\y\"],\"patch\":\"Auth3\",\"addonName\":\"Gamma\",\"modDbUrl\":\"u3\",\"zipName\":\"z3.7z\",\"md5ModDb\":\"m3\"}]";
@@ -229,7 +229,7 @@ namespace GammaCoop
             try { plan = UpdateGuard.Plan(g, json, txt, oldC, newC, fetch, null); }
             catch (Exception e) { res[0] = TFail("план: " + e.Message); return res; }
             string[] wantDirs = { @"GAMMA\mods\2- Beta - Auth2", @"GAMMA\mods\Gamma_Mod", @"GAMMA\profiles\G.A.M.M.A" };
-            string[] wantFiles = { @"ANOMALY\gamedata\p.ltx", @"GAMMA\version.txt", @"GAMMA\ModOrganizer.ini", @"cache\Stalker_GAMMA.applied-commit" };
+            string[] wantFiles = { @"ANOMALY\gamedata\p.ltx", @"GAMMA\version.txt", @"GAMMA\ModOrganizer.ini", @"GAMMA\downloads\Stalker_GAMMA.applied-commit" };
             foreach (string w in wantDirs) if (!plan.Dirs.Contains(w)) { res[0] = TFail("в плане нет папки " + w); return res; }
             foreach (string w in wantFiles) if (!plan.Files.Contains(w)) { res[0] = TFail("в плане нет файла " + w); return res; }
             if (plan.Dirs.Count != 3 || plan.NewDirs.Count != 0) { res[0] = TFail("в плане лишние папки: " + string.Join("|", plan.Dirs.ToArray()) + " / " + string.Join("|", plan.NewDirs.ToArray())); return res; }
@@ -247,7 +247,7 @@ namespace GammaCoop
                 WF(d, @"GAMMA\mods\Gamma_Mod\gamedata\fresh.ltx", "fresh\r\n");
                 WF(d, @"ANOMALY\gamedata\p.ltx", "new patch\r\n");
                 WF(d, @"ANOMALY\gamedata\q.ltx", "new q\r\n");
-                WF(d, @"cache\Stalker_GAMMA.applied-commit", B);
+                WF(d, @"GAMMA\downloads\Stalker_GAMMA.applied-commit", B);
                 File.Delete(Path.Combine(d, @"GAMMA\profiles\G.A.M.M.A\settings.ini"));
                 WF(d, @"GAMMA\resume.txt", "{}");
                 WF(d, @"GAMMA\version.txt", "921");
@@ -286,6 +286,76 @@ namespace GammaCoop
             return res;
         }
 
+        // pack index (v1 / v2) with the given sorted names; the pack itself is not needed for a name lookup
+        static byte[] MakeIdx(List<byte[]> shas, bool v2)
+        {
+            MemoryStream ms = new MemoryStream();
+            if (v2) ms.Write(new byte[] { 0xFF, 0x74, 0x4F, 0x63, 0, 0, 0, 2 }, 0, 8);
+            int[] fan = new int[256];
+            foreach (byte[] s in shas) fan[s[0]]++;
+            int acc = 0;
+            for (int i = 0; i < 256; i++)
+            {
+                acc += fan[i];
+                ms.Write(new byte[] { (byte)(acc >> 24), (byte)(acc >> 16), (byte)(acc >> 8), (byte)acc }, 0, 4);
+            }
+            foreach (byte[] s in shas)
+            {
+                if (!v2) ms.Write(new byte[4], 0, 4);
+                ms.Write(s, 0, 20);
+            }
+            ms.Write(new byte[40], 0, 40);
+            return ms.ToArray();
+        }
+
+        static string HexOf(byte[] b) { StringBuilder sb = new StringBuilder(); foreach (byte x in b) sb.Append(x.ToString("x2")); return sb.ToString(); }
+
+        // "base from host": object lookup in loose / v1 / v2 pack index / alternates, bare config text, which installed commit wins
+        string TestBase(string tmp)
+        {
+            Random rnd = new Random(5);
+            List<byte[]> shas = new List<byte[]>();
+            for (int i = 0; i < 300; i++) { byte[] b = new byte[20]; rnd.NextBytes(b); if (i < 3) b[0] = 0; if (i >= 3 && i < 6) b[0] = 0xFF; shas.Add(b); }
+            shas.Sort(delegate (byte[] a, byte[] b) { for (int i = 0; i < 20; i++) { int c = a[i].CompareTo(b[i]); if (c != 0) return c; } return 0; });
+            string miss = new string('1', 40);
+            foreach (bool v2 in new bool[] { true, false })
+            {
+                string g = Path.Combine(tmp, "idx" + (v2 ? "2" : "1"));
+                Directory.CreateDirectory(Path.Combine(g, @"objects\pack"));
+                File.WriteAllBytes(Path.Combine(g, @"objects\pack\pack-1.idx"), MakeIdx(shas, v2));
+                foreach (byte[] s in shas) if (!Coop.HasObject(g, HexOf(s))) return TFail("idx v" + (v2 ? 2 : 1) + ": не нашёл " + HexOf(s));
+                if (Coop.HasObject(g, miss)) return TFail("idx: нашёл то, чего нет");
+                byte[] other = (byte[])shas[10].Clone(); other[19] ^= 1;
+                if (Coop.HasObject(g, HexOf(other))) return TFail("idx v" + (v2 ? 2 : 1) + ": нашёл соседа по имени");
+            }
+            string lg = Path.Combine(tmp, "loose"), want = "ab" + new string('c', 38);
+            WF(lg, @"objects\ab\" + new string('c', 38), "x");
+            Directory.CreateDirectory(Path.Combine(lg, @"objects\pack"));
+            if (!Coop.HasObject(lg, want) || Coop.HasObject(lg, "ab" + new string('d', 38))) return TFail("loose-объект");
+            string ag = Path.Combine(tmp, "alt");
+            WF(ag, @"objects\info\alternates", Path.Combine(tmp, @"idx2\objects") + "\r\n");
+            if (!Coop.HasObject(ag, HexOf(shas[7]))) return TFail("alternates не прочитаны");
+            if (Coop.HasObject(ag, "zz") || Coop.HasObject(null, want)) return TFail("плохой sha принят");
+            string cfg = Coop.BareConfigText("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = https://x\n");
+            if (!cfg.Contains("bare = true") || cfg.Contains("bare = false") || !cfg.Contains("url = https://x") || !cfg.Contains("logallrefupdates")) return TFail("config: " + cfg);
+            string cfg2 = Coop.BareConfigText("[core]\n\tfilemode = false\n[remote \"origin\"]\n\turl = u\n");
+            if (!cfg2.Contains("bare = true") || cfg2.IndexOf("bare = true") > cfg2.IndexOf("[remote")) return TFail("config без bare: " + cfg2);
+            if (!Coop.BareConfigText("").Contains("bare = true")) return TFail("пустой config");
+            // installed commit = the newer of the CLI marker and the official clone's HEAD
+            string gm = Path.Combine(tmp, "gm"), A = new string('a', 40), B = new string('b', 40);
+            WF(gm, @".Grok's Modpack Installer\resources\Stalker_GAMMA\.git\HEAD", B);
+            string head = Path.Combine(gm, @".Grok's Modpack Installer\resources\Stalker_GAMMA\.git\HEAD");
+            WF(gm, @"downloads\Stalker_GAMMA.applied-commit", A);
+            string mk = Path.Combine(gm, @"downloads\Stalker_GAMMA.applied-commit");
+            File.SetLastWriteTimeUtc(head, new DateTime(2026, 5, 2, 0, 0, 0, DateTimeKind.Utc)); File.SetLastWriteTimeUtc(mk, new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc));
+            if (Coop.InstalledCommit(gm, "Stalker_GAMMA") != B) return TFail("новее лаунчер, а взята метка CLI");
+            File.SetLastWriteTimeUtc(mk, new DateTime(2026, 5, 3, 0, 0, 0, DateTimeKind.Utc));
+            if (Coop.InstalledCommit(gm, "Stalker_GAMMA") != A) return TFail("новее метка CLI, а взят лаунчер");
+            File.WriteAllText(mk, "мусор");
+            if (Coop.InstalledCommit(gm, "Stalker_GAMMA") != B) return TFail("битая метка CLI не пропущена");
+            return "OK";
+        }
+
         Action<string> selfEmit;   // draws a frame of the current screen into frames_install.txt
 
         string RunSelfTests(Action<string> emit)
@@ -294,16 +364,18 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
+            string gitBase;
             try
             {
                 Directory.CreateDirectory(tmp);
                 try { integ = TestIntegrity(tmp); } catch (Exception e) { integ = TFail("исключение " + e); }
                 try { repair = TestRepair(tmp); } catch (Exception e) { repair = TFail("исключение " + e); }
                 try { guard = TestGuard(tmp); } catch (Exception e) { guard = new string[] { TFail("исключение " + e), "", "", "", "" }; }
+                try { gitBase = TestBase(tmp); } catch (Exception e) { gitBase = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\"}";
         }
     }
 }

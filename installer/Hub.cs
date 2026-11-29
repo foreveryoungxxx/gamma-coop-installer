@@ -49,7 +49,7 @@ namespace GammaCoop
         static readonly string[] HubDesc = {
             "новая установка Anomaly, GAMMA и кооп в пустую папку",
             "найду файл сборки сам (Загрузки, LocalSend, рабочий стол) и покажу, что изменится",
-            "файл с твоими модами для друзей · [H] — моды для починки по отчёту друга",
+            "файл с твоими модами для друзей · [H] моды для починки · [G] файл базы GAMMA для друга",
             "поставить кооп заново из последней сборки (или применить файл починки от хоста)",
             "сверю моды со списком файлов хоста: что пропало или изменилось, и что делать" };
 
@@ -64,6 +64,7 @@ namespace GammaCoop
         string hEditTitle = "", hEditHint = "", hEditLabel = "Путь: ";
         Func<string, bool> hEditOk;
         string hRoot, loadFile, loadRoot;
+        string hBaseHint = "";         // [2] diff screen: where the GAMMA base will come from (computed with the diff)
         PackInfo hPack;
         PackPlan hPlan;
         bool hPreset;                  // the build file came from the launcher: "back" goes to the menu
@@ -169,6 +170,7 @@ namespace GammaCoop
                 case ConsoleKey.D4: case ConsoleKey.NumPad4: HubEnter(3); break;
                 case ConsoleKey.D5: case ConsoleKey.NumPad5: HubEnter(4); break;
                 case ConsoleKey.H: StartRepairHelper(); break;
+                case ConsoleKey.G: StartBaseHelper(); break;
                 case ConsoleKey.R: if (pendRoot != null) ShowPending(pendRoot); break;
                 case ConsoleKey.Enter: HubEnter(hubSel); break;
                 case ConsoleKey.Q:
@@ -250,7 +252,7 @@ namespace GammaCoop
             string keys;
             if (job != null) { DrawJob(t); keys = "[Esc] Отмена"; }
             else if (pg != null) { DrawPage(pg); keys = pg.Keys; }
-            else { DrawMenu(); keys = "[↑↓] Выбрать   [Enter] Открыть   [1-5] Сразу   [H] Сохранить моды для починки   [Esc/Q] Выход"; }
+            else { DrawMenu(); keys = "[↑↓] Выбрать   [Enter] Открыть   [1-5] Сразу  [H] Моды для починки  [G] Файл базы  [Esc/Q] Выход"; }
             if (hEdit) keys = "[Enter] Дальше   [Ctrl+V] Заменить путь   [Esc] Отмена";
             if (msg != null && now < msgUntil && !hEdit) PutC(34, msg, msgColor);
             else Markup((W - keys.Length) / 2, 34, keys, CMuted);
@@ -602,6 +604,7 @@ namespace GammaCoop
                 {
                     SimWork(j, "проверка файла сборки", 1200);
                     plan = SimPlan(pi); d = SimDiff();
+                    hBaseHint = "База GAMMA — беру из твоей установки GAMMA, без интернета: Stalker_GAMMA, gamma_large_files_v2";
                     return new object[] { plan, d };
                 }
                 plan = Coop.Verify(pi.Path, Path.Combine(r, "ANOMALY"), Path.Combine(r, "GAMMA"), Log,
@@ -609,6 +612,16 @@ namespace GammaCoop
                 if (plan == null) return null;
                 j.Pct = -1; j.Label = "сравниваю с тем, что стоит у тебя…";
                 d = Coop.Diff(r, plan, Coop.PassportRepos(Path.Combine(appDir, "passport")));
+                hBaseHint = "";
+                try
+                {
+                    if (d.GammaDiff.Count > 0)
+                    {
+                        List<string[]> bf = Finder.FindBaseFiles(r, appDir);
+                        hBaseHint = Coop.BaseHint(r, plan.Info.Gamma, d.GammaDiff, Coop.PickBaseZip(bf, plan.Info.Gamma));
+                    }
+                }
+                catch (Exception e) { Log("База GAMMA: откуда брать — не определил: " + e.Message); }
                 return new object[] { plan, d };
             }, delegate (Job j)
             {
@@ -641,6 +654,7 @@ namespace GammaCoop
                 if (d.GammaDiff.Count > 0)
                 {
                     L(p, "Но база GAMMA другая, чем у отправителя (" + string.Join(", ", d.GammaDiff.ToArray()) + ")", CWarn);
+                    if (hBaseHint.Length > 0) LW(p, hBaseHint, hBaseHint.Contains("GitHub") ? CWarn : CMuted);
                     bool canUpd0 = simulate ? !simNoList : File.Exists(Engine.InstalledListJson(r));
                     if (canUpd0)
                     {
@@ -671,6 +685,7 @@ namespace GammaCoop
             else
             {
                 L(p, "У отправителя другая версия GAMMA (" + string.Join(", ", d.GammaDiff.ToArray()) + ")", CWarn);
+                if (hBaseHint.Length > 0) LW(p, hBaseHint, hBaseHint.Contains("GitHub") ? CWarn : CMuted);
                 bool canUpd = simulate ? !simNoList : File.Exists(Engine.InstalledListJson(r));
                 if (canUpd)
                 {
@@ -1044,6 +1059,64 @@ namespace GammaCoop
             pg = p;
         }
 
+        // ------------------------------------------------------------ [G] Файл базы GAMMA для друга (host)
+        string hBaseOut = null;        // test hook: where the base file goes (default: Downloads)
+        void StartBaseHelper()
+        {
+            PickRoot(null, delegate (string r)
+            {
+                List<string[]> plan;
+                if (simulate) plan = new List<string[]>(new string[][] { new string[] { "Stalker_GAMMA", new string('a', 40), "sim" }, new string[] { "gamma_large_files_v2", new string('b', 40), "sim" } });
+                else plan = Coop.BasePlan(r);
+                Page p = NewPage("ФАЙЛ БАЗЫ GAMMA ДЛЯ ДРУГА");
+                L(p, "Соберу файл с базой GAMMA из твоей игры (файлы игры только читаются):", CText);
+                bool any = false;
+                foreach (string[] x in plan)
+                {
+                    if (x[2].Length > 0) { any = true; L(p, "  " + x[0] + " — версия " + x[1].Substring(0, 7), COk); }
+                    else L(p, "  " + x[0] + " — " + (x[1].Length == 0 ? "версия не определена" : "версии " + x[1].Substring(0, 7) + " нет в твоих папках GAMMA") + ", пропущу", CWarn);
+                }
+                L(p, "", CText);
+                if (!any)
+                {
+                    LW(p, "Класть нечего: базу GAMMA не нашёл ни в GAMMA\\downloads, ни в папке лаунчера (.Grok's Modpack Installer).", CBad);
+                    p.Keys = "[Esc] Назад";
+                    pg = p;
+                    return;
+                }
+                LW(p, "Файл большой (около 5–6 ГБ), сборка идёт десятки минут и нужно столько же свободного места в «Загрузки». Нужен другу только если установщик у него при [U] пишет, что базу придётся качать с GitHub.", CMuted);
+                p.Keys = "[Enter] Собрать   [Esc] Назад";
+                p.OnEnter = delegate (int i)
+                {
+                    string outDir = hBaseOut ?? Finder.DownloadsDir();
+                    RunJob("Собираю файл базы GAMMA (файлы игры только читаются, это надолго)…", delegate (Job j)
+                    {
+                        if (simulate) { SimWork(j, "пакую базу GAMMA: 3.1 из 5.7 ГБ", 800); return new string[] { Path.Combine(outDir, "GAMMA_Coop_base_bbbbbbb.zip"), "6120000000", "" }; }
+                        return Coop.BuildBase(r, outDir, Log, delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; });
+                    }, delegate (Job j)
+                    {
+                        if (j.Err != null) { ErrorPage("Не получилось собрать файл базы", j.Err); return; }
+                        string[] o = j.Res as string[];
+                        if (o == null) { HubHome(); return; }
+                        Log("Файл базы: " + o[0] + ", " + o[1] + " байт" + (o[2].Length > 0 ? "; " + o[2] : ""));
+                        Page d = NewPage("ФАЙЛ БАЗЫ ГОТОВ");
+                        L(d, "✓ Файл базы сохранён", COk);
+                        LW(d, o[0], Tone[7]);
+                        L(d, "Размер: " + (long.Parse(o[1]) / 1073741824.0).ToString("F1", CultureInfo.InvariantCulture) + " ГБ", CMuted);
+                        if (o[2].Length > 0) LW(d, "Не вошло: " + o[2], CWarn);
+                        L(d, "", CText);
+                        LW(d, "Отправь этот файл другу (LocalSend). Он нужен, только если установщик у друга при [U] пишет, что базу придётся качать с GitHub.", CWarn);
+                        string path = o[0];
+                        d.Keys = "[Enter] В меню   [O] Показать файл в папке";
+                        d.OnEnter = delegate (int k) { HubHome(); };
+                        d.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(path); };
+                        pg = d;
+                    });
+                };
+                pg = p;
+            });
+        }
+
         // ------------------------------------------------------------ repair file from the host ([2] / [4])
         // before the usual flow: is there a GAMMA_Coop_repair_*.zip that was not applied yet? cont() goes on with the usual flow
         void OfferRepairFile(string r, Action cont)
@@ -1277,6 +1350,13 @@ namespace GammaCoop
             HubKey(enter);
             screen = 3; pg = null;
 
+            // [G] the host makes the base file for a friend
+            HubKey(Key(ConsoleKey.G, 'g')); em("hub: [G] base file confirm");
+            HubKey(enter); em("hub: [G] base file saved");
+            string baseOk = (pg != null && pg.Title == "ФАЙЛ БАЗЫ ГОТОВ").ToString();
+            HubKey(enter);
+            screen = 3; pg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -1292,7 +1372,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }

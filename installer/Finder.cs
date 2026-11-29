@@ -323,6 +323,12 @@ namespace GammaCoop
             return r;
         }
 
+        // base files from the host (GAMMA_Coop_base_*.zip, made by [G]), newest first: {path, where}
+        public static List<string[]> FindBaseFiles(string root, string appDir)
+        {
+            return FindByPattern(root, appDir, "GAMMA_Coop_base_*.zip");
+        }
+
         // Mod Organizer or the game is running (any copy)
         public static bool GameRunning()
         {

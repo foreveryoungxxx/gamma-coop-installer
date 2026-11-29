@@ -236,9 +236,11 @@ namespace GammaCoop
             return "G.A.M.M.A";
         }
 
-        // HEAD commit of a git repo folder (loose ref file, or packed-refs); null when unreadable
-        static string ReadHead(string repoDir)
+        // HEAD commit of a git repo folder (loose ref file, or packed-refs); null when unreadable.
+        // stamp = when it last changed (UTC): the ref file / packed-refs / HEAD that was read (not .git\index: plain `git status` rewrites it)
+        static string ReadHeadT(string repoDir, out DateTime stamp)
         {
+            stamp = DateTime.MinValue;
             try
             {
                 string git = System.IO.Path.Combine(repoDir, ".git");
@@ -250,35 +252,64 @@ namespace GammaCoop
                 {
                     string rf = h.Substring(4).Trim();
                     string rfile = System.IO.Path.Combine(git, rf.Replace('/', '\\'));
-                    if (File.Exists(rfile)) sha = File.ReadAllText(rfile).Trim();
+                    if (File.Exists(rfile)) { sha = File.ReadAllText(rfile).Trim(); stamp = File.GetLastWriteTimeUtc(rfile); }
                     else
                     {
                         string packed = System.IO.Path.Combine(git, "packed-refs");
                         if (File.Exists(packed))
+                        {
+                            stamp = File.GetLastWriteTimeUtc(packed);
                             foreach (string line in File.ReadAllLines(packed))
                             {
                                 if (line.StartsWith("#") || line.StartsWith("^")) continue;
                                 int sp = line.IndexOf(' ');
                                 if (sp > 0 && line.Substring(sp + 1).Trim() == rf) { sha = line.Substring(0, sp); break; }
                             }
+                        }
                     }
                 }
-                else sha = h;
+                else { sha = h; stamp = File.GetLastWriteTimeUtc(head); }
                 if (sha != null && System.Text.RegularExpressions.Regex.IsMatch(sha, "^[0-9a-fA-F]{40}$")) return sha.ToLowerInvariant();
             }
             catch (Exception) { }
             return null;
         }
 
-        // GAMMA version of a game folder: HEAD of the three repos in GAMMA\.Grok's Modpack Installer\resources;
+        // the CLI's marker "what is extracted into GAMMA now": GAMMA\downloads\<repo>.applied-commit (40 hex); null when absent / invalid
+        public static string AppliedCommit(string gammaDir, string repo, out DateTime stamp)
+        {
+            stamp = DateTime.MinValue;
+            try
+            {
+                string f = System.IO.Path.Combine(gammaDir, @"downloads\" + repo + ".applied-commit");
+                if (!File.Exists(f)) return null;
+                string s = File.ReadAllText(f).Trim();
+                if (!System.Text.RegularExpressions.Regex.IsMatch(s, "^[0-9a-fA-F]{40}$")) return null;
+                stamp = File.GetLastWriteTimeUtc(f);
+                return s.ToLowerInvariant();
+            }
+            catch (Exception) { return null; }
+        }
+
+        // installed commit of one repo: the newer of the CLI's marker and the official launcher's clone (GAMMA\.Grok's Modpack Installer\resources\<repo>)
+        public static string InstalledCommit(string gammaDir, string repo)
+        {
+            DateTime ta, tb;
+            string a = AppliedCommit(gammaDir, repo, out ta);
+            string b = ReadHeadT(System.IO.Path.Combine(gammaDir, @".Grok's Modpack Installer\resources\" + repo), out tb);
+            if (a == null) return b;
+            if (b == null) return a;
+            return tb > ta ? b : a;
+        }
+
+        // GAMMA version of a game folder: installed commit of the three repos (see InstalledCommit);
         // a repo that cannot be read falls back to fallback[repo] (the installer's passport) when given
         public static Dictionary<string, string> GammaCommits(string gammaDir, IDictionary<string, string> fallback)
         {
             Dictionary<string, string> r = new Dictionary<string, string>();
-            string res = System.IO.Path.Combine(gammaDir, @".Grok's Modpack Installer\resources");
             foreach (string repo in Repos)
             {
-                string sha = ReadHead(System.IO.Path.Combine(res, repo));
+                string sha = InstalledCommit(gammaDir, repo);
                 string fb;
                 if (sha == null && fallback != null && fallback.TryGetValue(repo, out fb) && fb != null && fb.Length > 0) sha = fb;
                 if (sha != null) r[repo] = sha;
