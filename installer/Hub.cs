@@ -568,7 +568,7 @@ namespace GammaCoop
             {
                 if (profile != null) Log("Сборка из профиля: " + profile);
                 string outDir = SaveDir();
-                string outZip = Path.Combine(outDir, Coop.NewBuildName());
+                string outZip = Path.Combine(outDir, Coop.NewBuildName(profile));
                 RunJob("Собираю сборку из твоей игры (файлы игры только читаются)…", delegate (Job j)
                 {
                     if (simulate) { SimWork(j, "сжимаю файлы: 1200 / 1743", 1500); return new object[] { SimPack(), 1743 }; }
@@ -602,7 +602,24 @@ namespace GammaCoop
             string path = pk.Path;
             p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(path); };
             if (!string.IsNullOrEmpty(profile))
-                p.Hot[ConsoleKey.R] = delegate () { RenameSavedProfile(r, profile, delegate (string nn) { ShowSaved(pk, files, r, nn, false); }); };
+                p.Hot[ConsoleKey.R] = delegate ()
+                {
+                    RenameSavedProfile(r, profile, delegate (string nn)
+                    {
+                        // the build file follows the profile name: same contents, only the file name changes
+                        string fn = Path.GetFileName(pk.Path), fresh = Coop.NewBuildName(nn);
+                        // keep the original date part ("yyyyMMdd-HHmm.zip", 17 chars) so the name still says when it was made
+                        if (fn.Length >= 17 && fresh.Length >= 17) fresh = fresh.Substring(0, fresh.Length - 17) + fn.Substring(fn.Length - 17);
+                        string np = Path.Combine(Path.GetDirectoryName(pk.Path), fresh);
+                        if (!simulate && File.Exists(pk.Path) && !File.Exists(np))
+                        {
+                            try { File.Move(pk.Path, np); Log("Файл сборки переименован: " + np); pk.Path = np; }
+                            catch (Exception e) { Log("Файл сборки не переименован: " + e.Message); }
+                        }
+                        else if (simulate) pk.Path = np;
+                        ShowSaved(pk, files, r, nn, false);
+                    });
+                };
             pg = p;
             if (first) OpenInExplorer(path);
         }
@@ -1900,7 +1917,8 @@ namespace GammaCoop
             HubKey(Key(ConsoleKey.Spacebar, ' ')); HubKey(Key(ConsoleKey.D2, '2'));
             lastCharT = -1;   // typed by a person, not a paste burst
             HubKey(enter); em("hub: [3] profile renamed after saving");
-            simSaveOk = simSaveOk && simProfiles != null && simProfiles.Contains("G.A.M.M.A 2") && pg != null && pg.Title == "СБОРКА ГОТОВА";
+            simSaveOk = simSaveOk && simProfiles != null && simProfiles.Contains("G.A.M.M.A 2") && pg != null && pg.Title == "СБОРКА ГОТОВА"
+                && string.Join("\n", pg.Lines.ToArray()).Contains("GAMMA_Coop_build_G.A.M.M.A 2_20261126-1405.zip");
             simProfiles = null;
             HubKey(enter);
 

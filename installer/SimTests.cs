@@ -768,6 +768,8 @@ namespace GammaCoop
             Action<string> nolog = delegate (string s) { };
             string g = Path.Combine(d, "GAMMA");
             if (Coop.Profiles(g).Count != 2) return TFail("профилей не 2");
+            string bn = Coop.NewBuildName("GAMMA ALYA|COOP");
+            if (!bn.StartsWith("GAMMA_Coop_build_GAMMA ALYA_COOP_") || !bn.EndsWith(".zip") || bn.Length != "GAMMA_Coop_build_GAMMA ALYA_COOP_".Length + 17) return TFail("имя файла сборки: " + bn);
             if (Coop.RenameProfile(d, "G.A.M.M.A", "Other", nolog) == null) return TFail("переименовал в занятое имя");
             if (Coop.RenameProfile(d, "G.A.M.M.A", "Кооп", nolog) == null) return TFail("принял кириллицу");
             if (Coop.RenameProfile(d, "G.A.M.M.A", "a|b", nolog) == null) return TFail("принял |");

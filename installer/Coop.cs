@@ -70,7 +70,22 @@ namespace GammaCoop
             "AnomalyDX10.exe", "AnomalyDX10AVX.exe", "AnomalyDX11.exe", "AnomalyDX11AVX.exe",
             "GameNetworkingSockets.dll", "steam_api64.dll", "steam_appid.txt" };
 
-        public static string NewBuildName() { return BuildPrefix + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".zip"; }
+        public static string NewBuildName() { return NewBuildName(null); }
+
+        // GAMMA_Coop_build_<profile>_<date>.zip: the profile name makes builds easy to tell apart (the prefix is what finders look for)
+        public static string NewBuildName(string profile)
+        {
+            string tag = "";
+            if (!string.IsNullOrEmpty(profile))
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (char c in profile.Trim()) sb.Append(Array.IndexOf(System.IO.Path.GetInvalidFileNameChars(), c) >= 0 ? '_' : c);
+                tag = sb.ToString().Trim('.', ' ');
+                if (tag.Length > 60) tag = tag.Substring(0, 60).Trim();
+                if (tag.Length > 0) tag += "_";
+            }
+            return BuildPrefix + tag + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".zip";
+        }
         public static string BuildsDir(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\builds"); }
         public static string InstalledJson(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\installed.json"); }
 
