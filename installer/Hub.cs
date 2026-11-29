@@ -35,6 +35,9 @@ namespace GammaCoop
         public readonly Dictionary<ConsoleKey, Action> Hot = new Dictionary<ConsoleKey, Action>();
         public Action Poll;                        // called every 2 seconds while the page is open
         public double NextPoll;
+        public Func<ConsoleKeyInfo, bool> OnKey;   // sees every key first; true = handled
+        public Action<Page> Draw;                  // custom content inside the box (instead of lines / list)
+        public Action Tick;                        // called on every frame while the page is open
     }
 
     // the start menu: install / load a build / save a build / repair, and the flows behind them
@@ -104,6 +107,7 @@ namespace GammaCoop
         {
             PumpJob();
             Page p = pg;
+            if (p != null && p.Tick != null) p.Tick();
             if (p != null && p.Poll != null)
             {
                 double now = clock.Elapsed.TotalSeconds;
@@ -171,6 +175,7 @@ namespace GammaCoop
                 case ConsoleKey.D5: case ConsoleKey.NumPad5: HubEnter(4); break;
                 case ConsoleKey.H: StartRepairHelper(); break;
                 case ConsoleKey.G: StartBaseHelper(); break;
+                case ConsoleKey.K: StartKeys(); break;
                 case ConsoleKey.R: if (pendRoot != null) ShowPending(pendRoot); break;
                 case ConsoleKey.Enter: HubEnter(hubSel); break;
                 case ConsoleKey.Q:
@@ -181,6 +186,7 @@ namespace GammaCoop
         void PageKey(ConsoleKeyInfo k)
         {
             Page p = pg;
+            if (p.OnKey != null && p.OnKey(k)) return;
             if (IsPaste(k) && p.OnPath != null)
             {
                 string pt = PasteText();
@@ -252,7 +258,7 @@ namespace GammaCoop
             string keys;
             if (job != null) { DrawJob(t); keys = "[Esc] Отмена"; }
             else if (pg != null) { DrawPage(pg); keys = pg.Keys; }
-            else { DrawMenu(); keys = "[↑↓] Выбрать   [Enter] Открыть   [1-5] Сразу  [H] Моды для починки  [G] Файл базы  [Esc/Q] Выход"; }
+            else { DrawMenu(); keys = "[↑↓] Выбрать  [Enter] Открыть  [1-5] Сразу  [H] Починка модов  [G] База  [K] Клавиши  [Esc/Q] Выход"; }
             if (hEdit) keys = "[Enter] Дальше   [Ctrl+V] Заменить путь   [Esc] Отмена";
             if (msg != null && now < msgUntil && !hEdit) PutC(34, msg, msgColor);
             else Markup((W - keys.Length) / 2, 34, keys, CMuted);
@@ -294,6 +300,7 @@ namespace GammaCoop
         void DrawPage(Page p)
         {
             Box(3, 22, 96, 33, p.Title);
+            if (p.Draw != null) { p.Draw(p); return; }
             int y = 23;
             for (int i = 0; i < p.Lines.Count && y <= 32; i++) Put(5, y++, Trunc(p.Lines[i], 90), p.Cols[i]);
             if (p.Items != null && p.Items.Count > 0)
@@ -1117,6 +1124,334 @@ namespace GammaCoop
             });
         }
 
+        // ------------------------------------------------------------ [K] Клавиши
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+        // our window is in front: the console itself, its root owner (Windows Terminal), or any window of this process
+        static bool KeysFocused()
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow(), cw = GetConsoleWindow();
+                if (fg == IntPtr.Zero || cw == IntPtr.Zero) return false;
+                if (fg == cw || fg == GetAncestor(cw, 3) || GetAncestor(fg, 3) == GetAncestor(cw, 3)) return true;
+                uint pid;
+                GetWindowThreadProcessId(fg, out pid);
+                return pid == (uint)Process.GetCurrentProcess().Id;
+            }
+            catch (Exception) { return false; }
+        }
+
+        bool kFocusCheck;              // the window was recognised when the capture started: ignore keys while another window is in front
+
+        KeyModel kM;
+        List<KeyRow> kView = new List<KeyRow>();     // what the list shows: group titles and rows
+        int kSel, kScroll;
+        bool kOnlyConf, kShowAll;
+        int kMode;                     // 0 list, 1 "save before leaving?", 2 "take all the host's keys?"
+        int kCap;                      // 0 off, 1 waiting until every key is released, 2 waiting for the new key, 3 waiting for the release again
+        bool kCapSecond;
+        double kIgnore;                // console key events right after a capture are noise
+        string kNote = "";
+        int kAllCount;
+
+        void StartKeys()
+        {
+            PickRoot(null, delegate (string r)
+            {
+                hRoot = r;
+                RunJob("Читаю клавиши игры и модов (файлы игры только читаются)…", delegate (Job j)
+                {
+                    if (simulate) { SimWork(j, "читаю user.ltx и MCM", 300); return new object[] { Keys.Demo(), "сборка от HOST-PC (пример)" }; }
+                    string gamma = Path.Combine(r, "GAMMA");
+                    string ml = Path.Combine(gamma, @"profiles\" + Coop.ActiveProfile(gamma) + @"\modlist.txt");
+                    j.Label = "ищу файл сборки хоста…";
+                    string zip = null, from = "";
+                    List<PackInfo> bl = Finder.FindBuildFiles(r, appDir);
+                    foreach (PackInfo pk in bl)
+                    {
+                        if (!pk.HasKeybinds) continue;
+                        zip = pk.Path; from = Path.GetFileName(pk.Path) + " от " + pk.When + (pk.Source.Length > 0 ? ", с " + pk.Source : "");
+                        break;
+                    }
+                    j.Label = "читаю клавиши…";
+                    return new object[] { Keys.Load(r, ml, zip), from };
+                }, delegate (Job j)
+                {
+                    if (j.Err != null) { ErrorPage("Не получилось прочитать клавиши", j.Err); return; }
+                    object[] o = (object[])j.Res;
+                    ShowKeys((KeyModel)o[0], (string)o[1]);
+                });
+            });
+        }
+
+        void ShowKeys(KeyModel m, string from)
+        {
+            kM = m;
+            if (m.HasHost) m.HostFrom = from;
+            kOnlyConf = false; kShowAll = false; kMode = 0; kCap = 0; kIgnore = 0; kNote = ""; kSel = 0; kScroll = 0;
+            Page p = NewPage("КЛАВИШИ");
+            p.OnKey = KeysKey; p.Draw = DrawKeys; p.Tick = KeysTick;
+            p.Keys = m.HasHost
+                ? "[Enter] Сменить [Del] Снять [T] Как у хоста [A] Все [C] Конфликты [V] MCM [S] Сохранить [Esc] Назад"
+                : "[Enter] Сменить   [Del] Снять   [C] Конфликты   [V] Все MCM   [S] Сохранить   [Esc] Назад";
+            pg = p;
+            KeysView(null);
+        }
+
+        KeyRow KeysCur() { return kSel >= 0 && kSel < kView.Count && !kView[kSel].Header ? kView[kSel] : null; }
+
+        void KeysView(KeyRow keep)
+        {
+            if (keep == null) keep = KeysCur();
+            kView = new List<KeyRow>();
+            string grp = null;
+            foreach (KeyRow r in kM.Rows)
+            {
+                if (kOnlyConf) { if (r.Flag == ' ') continue; }
+                else if (r.Mcm && !kShowAll && r.Own.Length == 0 && !(r.HostKnown && r.Host.Length > 0)) continue;
+                if (r.Group != grp)
+                {
+                    grp = r.Group;
+                    KeyRow h = new KeyRow(); h.Header = true; h.Name = grp;
+                    kView.Add(h);
+                }
+                kView.Add(r);
+            }
+            int i = keep != null ? kView.IndexOf(keep) : -1;
+            if (i < 0) { i = 0; while (i < kView.Count && kView[i].Header) i++; }
+            kSel = i;
+        }
+
+        void KeysMove(int dir)
+        {
+            int i = kSel;
+            while (true)
+            {
+                i += dir;
+                if (i < 0 || i >= kView.Count) return;
+                if (!kView[i].Header) { kSel = i; return; }
+            }
+        }
+
+        bool KeysKey(ConsoleKeyInfo k)
+        {
+            if (kCap != 0 || clock.Elapsed.TotalSeconds < kIgnore) return true;
+            bool shift = (k.Modifiers & ConsoleModifiers.Shift) != 0;
+            if (kMode == 1)
+            {
+                if (k.Key == ConsoleKey.S) KeysSave();
+                else if (k.Key == ConsoleKey.N) HubHome();
+                else if (k.Key == ConsoleKey.Escape) kMode = 0;
+                return true;
+            }
+            if (kMode == 2)
+            {
+                if (k.Key == ConsoleKey.Enter || k.Key == ConsoleKey.Y)
+                {
+                    int n;
+                    kNote = Keys.TakeAll(kM, out n);
+                    if (kNote.Length == 0) kNote = "Взял клавиши хоста: " + n;
+                    kMode = 0; KeysView(null);
+                }
+                else if (k.Key == ConsoleKey.Escape || k.Key == ConsoleKey.N) kMode = 0;
+                return true;
+            }
+            KeyRow r = KeysCur();
+            switch (k.Key)
+            {
+                case ConsoleKey.UpArrow: KeysMove(-1); break;
+                case ConsoleKey.DownArrow: KeysMove(1); break;
+                case ConsoleKey.PageUp: for (int i = 0; i < 6; i++) KeysMove(-1); break;
+                case ConsoleKey.PageDown: for (int i = 0; i < 6; i++) KeysMove(1); break;
+                case ConsoleKey.Home: kSel = -1; KeysMove(1); break;
+                case ConsoleKey.End: kSel = kView.Count; KeysMove(-1); break;
+                case ConsoleKey.Enter: KeysCapture(r, shift); break;
+                case ConsoleKey.D2: case ConsoleKey.NumPad2: KeysCapture(r, true); break;
+                case ConsoleKey.Delete: if (r != null) KeysSet(r, shift, ""); break;
+                case ConsoleKey.T:
+                    if (r == null) break;
+                    if (!kM.HasHost) { kNote = "Клавиш хоста нет — нужен файл сборки от хоста"; break; }
+                    kNote = Keys.TakeHost(kM, r); KeysView(r);
+                    break;
+                case ConsoleKey.A:
+                    if (!kM.HasHost) { kNote = "Клавиш хоста нет — нужен файл сборки от хоста"; break; }
+                    kAllCount = 0;
+                    foreach (KeyRow x in kM.Rows) if (Keys.DiffersFromHost(x)) kAllCount++;
+                    if (kAllCount == 0) kNote = "У тебя уже всё как у хоста";
+                    else { kMode = 2; kNote = ""; }
+                    break;
+                case ConsoleKey.C: kOnlyConf = !kOnlyConf; KeysView(null); break;
+                case ConsoleKey.V: kShowAll = !kShowAll; KeysView(null); break;
+                case ConsoleKey.S: KeysSave(); break;
+                case ConsoleKey.Escape:
+                    if (Keys.ChangedCount(kM) > 0) kMode = 1; else HubHome();
+                    break;
+            }
+            return true;
+        }
+
+        void KeysCapture(KeyRow r, bool second)
+        {
+            if (r == null) return;
+            if (r.Mcm && second) { kNote = "У клавиши MCM нет второй клавиши"; return; }
+            if (simulate) { kNote = "В симуляции клавиши не ловятся"; return; }
+            kNote = ""; kCap = 1; kCapSecond = second;
+            kFocusCheck = KeysFocused();   // if the window cannot be recognised at all, do not block the capture
+        }
+
+        void KeysSet(KeyRow r, bool second, string key)
+        {
+            kNote = Keys.SetKey(kM, r, second, key);
+            KeysView(r);
+        }
+
+        static string KeysDown()
+        {
+            foreach (int vk in Keys.PollVks) if ((GetAsyncKeyState(vk) & 0x8000) != 0) return Keys.VkName(vk);
+            return null;
+        }
+
+        // every frame: waits until the keys are released, then takes the first key / mouse button that goes down
+        void KeysTick()
+        {
+            if (kCap == 0) return;
+            if (kCap == 2 && kFocusCheck && !KeysFocused()) return;
+            if (kCap == 1) { if (KeysDown() == null) kCap = 2; return; }
+            if (kCap == 3)
+            {
+                if (KeysDown() != null) return;
+                try { while (Console.KeyAvailable) Console.ReadKey(true); } catch (Exception) { }
+                kCap = 0; kIgnore = clock.Elapsed.TotalSeconds + 0.2;
+                return;
+            }
+            string n = KeysDown();
+            if (n == null) return;
+            kCap = 3;
+            KeyRow r = KeysCur();
+            if (r == null || n == "ESCAPE") { kNote = ""; return; }
+            KeysSet(r, kCapSecond, n == "DELETE" ? "" : n);
+        }
+
+        void KeysSave()
+        {
+            if (Keys.ChangedCount(kM) == 0) { kNote = "Менять нечего — ничего не изменено"; kMode = 0; return; }
+            Page before = pg;
+            WhenClosed(delegate () { KeysWrite(); });
+            if (pg != before && pg != null && pg.Title == "ЗАКРОЙ ИГРУ") pg.OnEsc = delegate () { pg = before; kMode = 0; };
+        }
+
+        void KeysWrite()
+        {
+            List<string> done = Keys.Describe(kM);
+            string backup = "(в симуляции ничего не пишется)";
+            List<string> prob = new List<string>(), written = new List<string>();
+            try
+            {
+                if (!simulate)
+                {
+                    backup = Path.Combine(hRoot, @"GAMMA Coop\keys_backup\" + DateTime.Now.ToString("yyyyMMdd-HHmmss", Inv));
+                    Directory.CreateDirectory(backup);
+                    bool hasU = File.Exists(kM.UserPath), hasM = kM.McmPath.Length > 0 && File.Exists(kM.McmPath);
+                    if (hasU) File.Copy(kM.UserPath, Path.Combine(backup, "user.ltx"));
+                    if (hasM) File.Copy(kM.McmPath, Path.Combine(backup, "axr_options.ltx"));
+                    string oldU = hasU ? Keys.ReadLatin(kM.UserPath) : "";
+                    string newU = Keys.ApplyUserLtx(oldU, kM);
+                    string oldM = hasM ? Keys.ReadLatin(kM.McmPath) : "";
+                    string newM = hasM ? Keys.ApplyMcm(oldM, kM, prob) : oldM;
+                    // both new texts go to .tmp files first; the game files are replaced only when both are ready
+                    List<string[]> jobs = new List<string[]>();   // {target, tmp}
+                    try
+                    {
+                        if (newU != oldU) { Directory.CreateDirectory(Path.GetDirectoryName(kM.UserPath)); jobs.Add(new string[] { kM.UserPath, kM.UserPath + ".gc-tmp" }); File.WriteAllBytes(kM.UserPath + ".gc-tmp", Coop.Latin.GetBytes(newU)); }
+                        if (newM != oldM) { jobs.Add(new string[] { kM.McmPath, kM.McmPath + ".gc-tmp" }); File.WriteAllBytes(kM.McmPath + ".gc-tmp", Coop.Latin.GetBytes(newM)); }
+                        foreach (string[] jb in jobs)
+                        {
+                            if (File.Exists(jb[0])) File.Replace(jb[1], jb[0], null); else File.Move(jb[1], jb[0]);
+                            written.Add(Path.GetFileName(jb[0]));
+                        }
+                    }
+                    finally { foreach (string[] jb in jobs) { try { if (File.Exists(jb[1])) File.Delete(jb[1]); } catch (Exception) { } } }
+                }
+                Keys.MarkSaved(kM);
+            }
+            catch (Exception e)
+            {
+                Log("Клавиши не сохранены: " + e);
+                string was = written.Count == 0 ? "Файлы игры не тронуты." : "Успел записать: " + string.Join(", ", written.ToArray()) + ". Остальное не записано.";
+                string bk0 = backup.StartsWith("(") ? "" : " Прежние файлы лежат в: " + backup;
+                InfoPage("НЕ ПОЛУЧИЛОСЬ СОХРАНИТЬ КЛАВИШИ", CBad, e.Message, "", was + bk0, "", "Закрой игру и MO2 и попробуй ещё раз.");
+                return;
+            }
+            Log("Клавиши сохранены: " + done.Count + " изменений, копия " + backup);
+            Page p = NewPage("КЛАВИШИ СОХРАНЕНЫ");
+            L(p, "✓ Сохранено изменений: " + done.Count, COk);
+            for (int i = 0; i < done.Count && i < 5; i++) L(p, "  " + done[i], CText);
+            if (done.Count > 5) L(p, "  …и ещё " + (done.Count - 5), CMuted);
+            foreach (string s in prob) LW(p, "Не нашёл строку в файле MCM: " + s, CWarn);
+            L(p, "", CText);
+            L(p, "Прежние файлы лежат здесь:", CMuted);
+            LW(p, backup, Tone[7]);
+            p.Keys = "[Enter] В меню   [O] Открыть папку с копией";
+            p.OnEnter = delegate (int i) { HubHome(); };
+            string bk = backup;
+            p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(bk); };
+            pg = p;
+        }
+
+        void DrawKeys(Page p)
+        {
+            Put(7, 23, "Действие", CMuted); Put(46, 23, "Моя", CMuted);
+            if (kM.HasHost) Put(67, 23, "У хоста", CMuted);
+            const int win = 6;
+            if (kSel >= kView.Count) kSel = Math.Max(0, kView.Count - 1);
+            if (kSel < kScroll) kScroll = kSel;
+            if (kSel > 0 && kSel < kView.Count && kView[kSel - 1].Header && kScroll > kSel - 1) kScroll = kSel - 1;
+            if (kSel >= kScroll + win) kScroll = kSel - win + 1;
+            if (kScroll < 0) kScroll = 0;
+            if (kView.Count == 0) Put(7, 25, kOnlyConf ? "Конфликтов нет ✓" : "Клавиш не нашёл", kOnlyConf ? COk : CWarn);
+            for (int i = kScroll; i < kScroll + win && i < kView.Count; i++)
+            {
+                int y = 24 + (i - kScroll);
+                KeyRow r = kView[i];
+                if (r.Header) { Put(5, y, "── " + r.Name + " " + new string('─', Math.Max(0, 84 - r.Name.Length)), Tone[5]); continue; }
+                bool sel = i == kSel;
+                Put(5, y, sel ? "▸" : " ", Tone[5]);
+                Put(7, y, Trunc(r.Name, 37), sel ? Tone[7] : CText);
+                Put(46, y, Trunc(Keys.KeyText(r, false) + (r.Changed ? " *" : ""), 20), r.Changed ? COk : (sel ? Tone[7] : CText));
+                if (kM.HasHost) Put(67, y, Trunc(Keys.KeyText(r, true), 20), !r.HostKnown ? CDim : (Keys.DiffersFromHost(r) ? CWarn : CDim));
+                if (r.Flag == '!') Put(89, y, "!", CBad); else if (r.Flag == '?') Put(89, y, "?", CWarn);
+            }
+            if (kScroll > 0) Put(93, 24, "▲", CMuted);
+            if (kScroll + win < kView.Count) Put(93, 24 + win - 1, "▼", CMuted);
+            KeyRow s = KeysCur();
+            if (s != null)
+            {
+                string d = s.Note.Length > 0 ? s.Note : (s.Mcm ? "MCM: " + s.Id : "Действие: " + s.Id + " · Shift+Enter или [2] — вторая клавиша");
+                Put(5, 30, Trunc(d, 90), s.Flag == '!' ? CBad : (s.Flag == '?' ? CWarn : CMuted));
+            }
+            int changed = Keys.ChangedCount(kM);
+            if (kCap == 1) Put(5, 31, "Отпусти все клавиши…", CWarn);
+            else if (kCap != 0) Put(5, 31, "Нажми новую клавишу (мышь тоже можно). Esc — отмена, Del — снять клавишу", CWarn);
+            else if (kMode == 1) Put(5, 31, "Сохранить? [S] да  [N] нет  Esc — остаться", CWarn);
+            else if (kMode == 2) Put(5, 31, "Взять клавиши хоста для " + kAllCount + " строк? [Enter] да  [Esc] нет", CWarn);
+            else
+            {
+                string f = kOnlyConf ? "Показаны только конфликты  [C] — показать все" : "Конфликтов: " + kM.Conflicts + " (точно) + " + kM.Possible + " (возможно)  [C] — показать только их";
+                if (changed > 0) f += "  ·  не сохранено: " + changed;
+                Put(5, 31, Trunc(f, 90), kM.Conflicts > 0 ? CBad : (kM.Possible > 0 ? CWarn : COk));
+            }
+            if (kCap != 0 && s != null && s.Mcm && s.ModCode != 0) Put(5, 32, "Модификатор: " + Keys.ModName(s.ModCode) + " — меняется в MCM", CWarn);
+            else if (kNote.Length > 0) Put(5, 32, Trunc(kNote, 90), CWarn);
+            else if (!kM.HasHost) Put(5, 32, "Клавиши хоста появятся, когда здесь будет файл сборки от хоста", CDim);
+            else if (kM.HostFrom.Length > 0) Put(5, 32, Trunc("Клавиши хоста: " + kM.HostFrom, 90), CDim);
+        }
+
         // ------------------------------------------------------------ repair file from the host ([2] / [4])
         // before the usual flow: is there a GAMMA_Coop_repair_*.zip that was not applied yet? cont() goes on with the usual flow
         void OfferRepairFile(string r, Action cont)
@@ -1357,6 +1692,17 @@ namespace GammaCoop
             HubKey(enter);
             screen = 3; pg = null;
 
+            // [K] the key screen: open, move down, back to the menu
+            HubKey(Key(ConsoleKey.K, 'k')); em("hub: [K] keys");
+            string keysOk = (pg != null && pg.Title == "КЛАВИШИ" && kView.Count > 3).ToString();
+            HubKey(Key(ConsoleKey.DownArrow, '\0')); em("hub: [K] keys, next row");
+            HubKey(Key(ConsoleKey.C, 'c')); em("hub: [K] keys, conflicts only");
+            keysOk += "/" + (kView.Count > 0).ToString();
+            HubKey(Key(ConsoleKey.C, 'c'));
+            HubKey(esc);
+            keysOk += "/" + (pg == null).ToString();
+            screen = 3; pg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -1372,7 +1718,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }

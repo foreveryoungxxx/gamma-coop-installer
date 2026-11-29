@@ -749,10 +749,10 @@ namespace GammaCoop
 
         // ------------------------------------------------------------ key bindings (optional part of a build)
         // .ltx files are read and written as Latin-1 so that every byte survives unchanged
-        static readonly Encoding Latin = Encoding.GetEncoding(28591);
+        internal static readonly Encoding Latin = Encoding.GetEncoding(28591);
         public const string McmModName = "G.A.M.M.A. MCM values - Rename to keep your personal changes";
 
-        static string[] SplitLines(string s) { return s.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'); }
+        internal static string[] SplitLines(string s) { return s.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'); }
 
         // the bind / bind_sec lines of user.ltx
         public static string ExtractUserBinds(string text)
@@ -766,7 +766,7 @@ namespace GammaCoop
             return string.Join("\n", r.ToArray());
         }
 
-        static string KeyOf(string line)
+        internal static string KeyOf(string line)
         {
             string t = line.Trim();
             if (t.Length == 0 || t[0] == ';' || t.StartsWith("//") || t[0] == '[') return null;
@@ -774,13 +774,13 @@ namespace GammaCoop
             return eq <= 0 ? null : t.Substring(0, eq).Trim();
         }
 
-        static string SectionOf(string line)
+        internal static string SectionOf(string line)
         {
             string t = line.Trim();
             return t.Length > 2 && t[0] == '[' && t.EndsWith("]") ? t.Substring(1, t.Length - 2).Trim() : null;
         }
 
-        static bool IsKeyEntry(string section, string key)
+        internal static bool IsKeyEntry(string section, string key)
         {
             if (key == null) return false;
             return string.Equals(section, "global_keybinds", StringComparison.OrdinalIgnoreCase) || key.EndsWith("_key", StringComparison.OrdinalIgnoreCase);
@@ -804,7 +804,7 @@ namespace GammaCoop
         }
 
         // text split into lines that keep their own line endings (eols[i] is "" for a last line without one)
-        static void SplitKeep(string s, List<string> lines, List<string> eols)
+        internal static void SplitKeep(string s, List<string> lines, List<string> eols)
         {
             int i = 0;
             while (i < s.Length)
@@ -818,28 +818,28 @@ namespace GammaCoop
             }
         }
 
-        static string DomEol(string s) { return s.Contains("\r\n") ? "\r\n" : (s.Contains("\n") ? "\n" : "\r\n"); }
+        internal static string DomEol(string s) { return s.Contains("\r\n") ? "\r\n" : (s.Contains("\n") ? "\n" : "\r\n"); }
 
-        static string Compose(List<string> lines, List<string> eols)
+        internal static string Compose(List<string> lines, List<string> eols)
         {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < lines.Count; i++) sb.Append(lines[i]).Append(eols[i]);
             return sb.ToString();
         }
 
-        static void InsertLine(List<string> lines, List<string> eols, int idx, string text, string eol)
+        internal static void InsertLine(List<string> lines, List<string> eols, int idx, string text, string eol)
         {
             if (idx >= lines.Count && idx > 0 && eols[idx - 1].Length == 0) { eols[idx - 1] = eol; lines.Add(text); eols.Add(""); }
             else { lines.Insert(idx, text); eols.Insert(idx, eol); }
         }
 
-        static bool IsBind(string line)
+        internal static bool IsBind(string line)
         {
             string t = line.Trim();
             return t.StartsWith("bind ", StringComparison.Ordinal) || t.StartsWith("bind_sec ", StringComparison.Ordinal);
         }
 
-        static string BindId(string line)
+        internal static string BindId(string line)
         {
             string[] p = line.Trim().Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             return (p.Length > 1 ? p[0] + " " + p[1] : p[0]).ToLowerInvariant();

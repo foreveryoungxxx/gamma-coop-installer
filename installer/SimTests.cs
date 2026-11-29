@@ -356,6 +356,136 @@ namespace GammaCoop
             return "OK";
         }
 
+        static KeyRow KR(KeyModel m, string id)
+        {
+            foreach (KeyRow r in m.Rows) if (string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)) return r;
+            return null;
+        }
+
+        // key editor: reading user.ltx / axr_options.ltx, conflicts, in-place edits, host keys from a build file
+        string TestKeys(string tmp)
+        {
+            string d = Path.Combine(tmp, "keys");
+            string ltx = "_preset Default\r\nbind forward kW\r\nbind custom21 kLMENU\r\nbind custom23 kJ\r\nbind inventory kI\r\nbind_sec inventory kTAB\r\nbind wpn_1 k1\r\nbind xrr_tag kF9\r\nunrelated_cmd 1\r\n";
+            string mcm = "[global_keybinds]\r\n        debug_demo_record                = DIK_NUMPAD0\r\n\r\n[mcm]\r\n        auto_looter/looter_key           = 56\r\n        auto_looter/modifier             = 0\r\n"
+                + "        pda_taskboard/taskboard_key      = 36\r\n        aol_hf/controls/bind_place_mode  = 199\r\n        foo/bar_size                     = 3\r\n        foo/api_key                      = abc\r\n"
+                + "        nerfs/nerfpresets/kb_preset1     = 2\r\n        nerfs/nerfpresets/mk_preset1     = 3\r\n        pawsys/pawbinds/ico_next_key     = 52\r\n        pawsys/pawbinds/set_next_key     = 52\r\n"
+                + "        other/x_key                      = 30\r\n        other/x_mod                      = 2\r\n        other2/y_key                     = 30\r\n        other2/y_mod                     = 2\r\n"
+                + "        other3/z_key                     = 30\r\n        other3/z_mode                    = 2\r\n        other4/w_key                     = 30\r\n\r\n[options]\r\n        auto_looter/looter_key           = 99\r\n";
+            string ml = Path.Combine(d, @"GAMMA\profiles\G.A.M.M.A\modlist.txt");
+            WF(d, @"GAMMA\profiles\G.A.M.M.A\modlist.txt", "# list\r\n+ModKeys\r\n-Off\r\n");
+            WF(d, @"ANOMALY\appdata\user.ltx", ltx);
+            WF(d, @"GAMMA\overwrite\gamedata\configs\axr_options.ltx", mcm);
+            WF(d, @"GAMMA\mods\ModKeys\gamedata\configs\ui\ui_keybinding.xml", "<keybingidg>\r\n<group name=\"kb_grp_mods\">\r\n<command id=\"kb_c21\" exe=\"custom21\"/>\r\n<!-- <command id=\"x\" exe=\"hidden\"/> -->\r\n<command id=\"kb_c23\" exe=\"custom23\"/>\r\n</group>\r\n<group name=\"kb_grp_inventory\"><command id=\"kb_inv\" exe=\"inventory\"/></group>\r\n</keybingidg>\r\n");
+            WF(d, @"GAMMA\mods\ModKeys\gamedata\scripts\pl.script", "local function f() return { id = \"bind_place_mode\", type = \"key_bind\", default = 199 } end\r\nlocal g = { id = \"kb_preset1\", type = \"key_bind\" }\r\n");
+            string tf = Path.Combine(d, @"GAMMA\mods\ModKeys\gamedata\configs\text\rus\ui_mcm_x.xml");
+            Directory.CreateDirectory(Path.GetDirectoryName(tf));
+            File.WriteAllBytes(tf, Encoding.GetEncoding(1251).GetBytes("<?xml version=\"1.0\" encoding=\"windows-1251\"?>\r\n<string_table>\r\n<string id=\"ui_mcm_auto_looter_looter_key\"><text>%c[red]Автолутер: клавиша</text></string>\r\n</string_table>\r\n"));
+
+            KeyModel m = Keys.Load(d, ml, null);
+            if (m.HasHost) return TFail("хост есть без файла сборки");
+            if (!m.UserPath.EndsWith("user.ltx") || !m.McmPath.EndsWith("axr_options.ltx")) return TFail("пути файлов: " + m.UserPath + " | " + m.McmPath);
+            KeyRow c21 = KR(m, "custom21"), c23 = KR(m, "custom23"), inv = KR(m, "inventory"), tag = KR(m, "xrr_tag"), lt = KR(m, "auto_looter/looter_key"), tb = KR(m, "pda_taskboard/taskboard_key"), bp = KR(m, "aol_hf/controls/bind_place_mode");
+            if (c21 == null || c23 == null || inv == null || tag == null || lt == null || tb == null || bp == null) return TFail("не все строки найдены");
+            if (c21.Own != "LMENU" || c21.Name != "Клавиша модов 21" || c21.Group != "Моды") return TFail("custom21: " + c21.Own + "/" + c21.Name + "/" + c21.Group);
+            if (inv.Own != "I" || inv.OwnSec != "TAB") return TFail("inventory: " + inv.Own + "/" + inv.OwnSec);
+            if (tag.Group != Keys.OtherGroup || KR(m, "hidden") != null) return TFail("«Прочее» / закомментированная строка");
+            if (lt.Own != "LMENU" || lt.Name != "Автолутер: клавиша (auto_looter)" || bp.Own != "HOME") return TFail("MCM: " + lt.Own + "/" + lt.Name + "/" + bp.Own);
+            int nm = 0;
+            foreach (KeyRow r in m.Rows) if (r.Mcm) nm++;
+            if (nm != 10 || KR(m, "foo/bar_size") != null || KR(m, "foo/api_key") != null || KR(m, "auto_looter/modifier") != null || KR(m, "nerfs/nerfpresets/mk_preset1") != null || KR(m, "other/x_mod") != null || KR(m, "other3/z_mode") != null) return TFail("MCM-строк " + nm);
+            // modifiers: Alt+1 does not clash with plain "1"; the same combo twice does; a pair inside one mod and a hold-mode entry are only "maybe"
+            KeyRow np = KR(m, "nerfs/nerfpresets/kb_preset1"), xk = KR(m, "other/x_key"), yk = KR(m, "other2/y_key"), zk = KR(m, "other3/z_key"), wk = KR(m, "other4/w_key"), pn = KR(m, "pawsys/pawbinds/ico_next_key");
+            if (np.ModCode != 3 || Keys.KeyText(np, false) != "Alt+1" || np.Flag != ' ' || KR(m, "wpn_1").Flag != ' ') return TFail("Alt+1 против игровой 1: " + Keys.KeyText(np, false) + " " + np.Flag);
+            if (Keys.KeyText(xk, false) != "Ctrl+A" || xk.Flag != '!' || yk.Flag != '!') return TFail("одна комбинация дважды: " + xk.Flag + yk.Flag);
+            if (zk.Mode != 2 || Keys.KeyText(zk, false) != "A (удерж.)" || zk.Flag != '?' || wk.Flag != '?' || pn.Flag != '?') return TFail("«возможно»: " + zk.Flag + wk.Flag + pn.Flag);
+            if (m.Conflicts != 3 || m.Possible != 2 || c21.Flag != '!' || lt.Flag != '!' || c23.Flag != '!' || tb.Flag != '!' || bp.Flag != ' ') return TFail("конфликты: " + m.Conflicts + " " + c21.Flag + lt.Flag + c23.Flag + tb.Flag);
+            string cl = string.Join("|", Keys.ConflictList(m).ToArray());
+            if (!cl.Contains("Левый Alt: ") || !cl.Contains("J: ")) return TFail("список конфликтов: " + cl);
+
+            // game key edit: only that line changes, CRLF stays
+            if (Keys.SetKey(m, c21, false, "F8").Length != 0) return TFail("F8 занята?");
+            string t1 = Keys.ApplyUserLtx(ltx, m);
+            if (t1 != ltx.Replace("bind custom21 kLMENU", "bind custom21 kF8")) return TFail("custom21 -> F8: " + t1.Replace("\r", "\\r"));
+            if (Keys.ApplyMcm(mcm, m, null) != mcm || m.Conflicts != 2) return TFail("MCM тронут / конфликтов " + m.Conflicts);
+            if (Keys.Describe(m).Count != 1) return TFail("Describe");
+
+            // a key already used by another game action moves
+            m = Keys.Load(d, ml, null); c23 = KR(m, "custom23"); inv = KR(m, "inventory");
+            string msg = Keys.SetKey(m, c23, false, "TAB");
+            if (!msg.Contains("«Инвентарь»") || !msg.Contains("снимется") || inv.OwnSec != "") return TFail("перенос клавиши: " + msg);
+            if (Keys.ApplyUserLtx(ltx, m) != ltx.Replace("bind custom23 kJ", "bind custom23 kTAB").Replace("bind_sec inventory kTAB\r\n", "")) return TFail("перенос клавиши: текст");
+
+            // a new second key is added after the last bind line
+            m = Keys.Load(d, ml, null);
+            Keys.SetKey(m, KR(m, "forward"), true, "LEFT");
+            if (Keys.ApplyUserLtx(ltx, m) != ltx.Replace("bind xrr_tag kF9\r\n", "bind xrr_tag kF9\r\nbind_sec forward kLEFT\r\n")) return TFail("новая вторая клавиша");
+            // clearing a bind removes its line; a mouse button is a game key
+            m = Keys.Load(d, ml, null);
+            Keys.SetKey(m, KR(m, "xrr_tag"), false, "");
+            Keys.SetKey(m, KR(m, "forward"), false, "mouse4");
+            if (Keys.ApplyUserLtx(ltx, m) != ltx.Replace("bind xrr_tag kF9\r\n", "").Replace("bind forward kW", "bind forward mouse4")) return TFail("снять клавишу / мышь");
+
+            // MCM: spacing stays, clear = -1, no mouse, other sections untouched
+            m = Keys.Load(d, ml, null); lt = KR(m, "auto_looter/looter_key");
+            Keys.SetKey(m, lt, false, "F8");
+            if (Keys.ApplyMcm(mcm, m, null) != mcm.Replace("looter_key           = 56", "looter_key           = 66")) return TFail("MCM: значение");
+            Keys.SetKey(m, lt, false, "");
+            if (Keys.ApplyMcm(mcm, m, null) != mcm.Replace("looter_key           = 56", "looter_key           = -1")) return TFail("MCM: снять");
+            // MCM mouse buttons are codes 337..344 and conflict with the same game mouse button
+            Keys.SetKey(m, KR(m, "forward"), false, "mouse5");
+            if (Keys.SetKey(m, lt, false, "mouse5").Length != 0 || lt.Own != "mouse5") return TFail("MCM: мышь не принята");
+            if (Keys.ApplyMcm(mcm, m, null) != mcm.Replace("looter_key           = 56", "looter_key           = 341")) return TFail("MCM: мышь 341");
+            if (lt.Flag != '!' || KR(m, "forward").Flag != '!') return TFail("конфликт мыши MCM/игра");
+            if (Keys.CodeToName(341) != "mouse5" || Keys.NameToCode("mouse1") != 337 || Keys.NameToCode("mouse8") != 344 || Keys.Label("mouse5") != "Мышь 5") return TFail("мышиные коды MCM");
+            if (Keys.ApplyUserLtx(ltx, m) != ltx.Replace("bind forward kW", "bind forward mouse5")) return TFail("user.ltx: forward -> mouse5");
+
+            // names
+            if (Keys.NameToCode("LMENU") != 56 || Keys.CodeToName(56) != "LMENU" || Keys.CodeToName(41) != "GRAVE" || Keys.NormKey("kLMENU") != "LMENU" || Keys.NormKey("mouse1") != "mouse1"
+                || Keys.NormKey("none") != "" || Keys.GameValue("LMENU") != "kLMENU" || Keys.Label("LMENU") != "Левый Alt" || Keys.Label("mouse2") != "ПКМ" || Keys.Label("NUMPAD3") != "Num 3") return TFail("таблица клавиш");
+            for (int c = 1; c < 256; c++) { string n = Keys.CodeToName(c); if (n.Length > 0 && n[0] != '#' && Keys.NameToCode(n) != c) return TFail("DIK " + c + " " + n); }
+            if (Keys.VkName(0xA4) != "LMENU" || Keys.VkName(0x41) != "A" || Keys.VkName(0x65) != "NUMPAD5" || Keys.VkName(0x71) != "F2" || Keys.VkName(0x05) != "mouse4") return TFail("VK");
+
+            // keys of the host from a build file
+            string zip = Path.Combine(tmp, "keys_host.zip");
+            using (ZipArchive z = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                foreach (string[] e in new string[][] { new string[] { "keybinds/user_binds.txt", "bind custom21 kF8\nbind custom23 kJ\nbind inventory kI\nbind_sec inventory kTAB\nbind forward kW\nbind wpn_1 k1\n" },
+                    new string[] { "keybinds/mcm_keys.txt", "[mcm]\nauto_looter/looter_key = 41\npda_taskboard/taskboard_key = 36\n" } })
+                {
+                    ZipArchiveEntry en = z.CreateEntry(e[0]);
+                    using (StreamWriter w = new StreamWriter(en.Open(), new UTF8Encoding(false))) w.Write(e[1]);
+                }
+            }
+            m = Keys.Load(d, ml, zip);
+            if (!m.HasHost || KR(m, "custom21").Host != "F8" || !Keys.DiffersFromHost(KR(m, "custom21")) || KR(m, "auto_looter/looter_key").Host != "GRAVE" || KR(m, "aol_hf/controls/bind_place_mode").HostKnown || Keys.DiffersFromHost(KR(m, "custom23"))) return TFail("колонка хоста");
+            int cnt;
+            Keys.TakeAll(m, out cnt);
+            if (cnt != 3 || m.Conflicts != 2 || Keys.ChangedCount(m) != 3) return TFail("взять всё у хоста: " + cnt + "/" + m.Conflicts + "/" + Keys.ChangedCount(m));
+            if (Keys.ApplyUserLtx(ltx, m) != ltx.Replace("bind custom21 kLMENU", "bind custom21 kF8").Replace("bind xrr_tag kF9\r\n", "")) return TFail("хост: user.ltx");
+            if (Keys.ApplyMcm(mcm, m, null) != mcm.Replace("looter_key           = 56", "looter_key           = 41")) return TFail("хост: MCM");
+            string hb, hm;
+            if (!Keys.HostFromZip(zip, out hb, out hm) || Keys.HostFromZip(Path.Combine(tmp, "nope.zip"), out hb, out hm)) return TFail("HostFromZip");
+
+            // the host's file has the modifier too: it is taken together with the key; without it the own modifier stays
+            KeyInput hi = new KeyInput();
+            string hmcm = "[mcm]\r\n        other/x_key                      = 30\r\n        other/x_mod                      = 2\r\n        other/q_key                      = 31\r\n        other/q_mod                      = 1\r\n";
+            hi.McmText = hmcm; hi.HostMcm = "[mcm]\nother/x_key = 33\nother/x_mod = 3\nother/q_key = 31\n";
+            KeyModel hmod = Keys.Build(hi);
+            KeyRow hx = KR(hmod, "other/x_key"), hq = KR(hmod, "other/q_key");
+            if (!Keys.DiffersFromHost(hx) || Keys.DiffersFromHost(hq)) return TFail("модификатор хоста: различия");
+            Keys.TakeHost(hmod, hx);
+            if (hx.ModCode != 3 || hx.Own != "F" || Keys.KeyText(hx, false) != "Alt+F") return TFail("модификатор хоста не взят: " + Keys.KeyText(hx, false));
+            if (Keys.ApplyMcm(hmcm, hmod, null) != hmcm.Replace("x_key                      = 30", "x_key                      = 33").Replace("x_mod                      = 2", "x_mod                      = 3")) return TFail("модификатор хоста: запись");
+
+            // no ui_keybinding.xml anywhere: the built-in list
+            KeyInput ki = new KeyInput();
+            ki.UserLtx = ltx;
+            KeyModel b = Keys.Build(ki);
+            if (b.Rows.Count < 60 || b.Rows[0].Id != "left" || b.Rows[0].Group != "Обзор" || KR(b, "custom21").Own != "LMENU" || KR(b, "xrr_tag").Group != Keys.OtherGroup) return TFail("встроенный список: " + b.Rows.Count);
+            return "OK";
+        }
+
         Action<string> selfEmit;   // draws a frame of the current screen into frames_install.txt
 
         string RunSelfTests(Action<string> emit)
@@ -364,7 +494,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase;
+            string gitBase, keys;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -372,10 +502,11 @@ namespace GammaCoop
                 try { repair = TestRepair(tmp); } catch (Exception e) { repair = TFail("исключение " + e); }
                 try { guard = TestGuard(tmp); } catch (Exception e) { guard = new string[] { TFail("исключение " + e), "", "", "", "" }; }
                 try { gitBase = TestBase(tmp); } catch (Exception e) { gitBase = TFail("исключение " + e); }
+                try { keys = TestKeys(tmp); } catch (Exception e) { keys = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\"}";
         }
     }
 }
