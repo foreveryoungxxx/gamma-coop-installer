@@ -520,50 +520,47 @@ namespace GammaCoop
         // which MO2 profile the build is made from: the one selected in MO2 is preselected
         List<string> simProfiles;      // -Simulate: the fake profile list (renames change it)
 
-        void PickSaveProfile(string r) { PickSaveProfile(r, null); }
-
-        void PickSaveProfile(string r, string selName)
+        void PickSaveProfile(string r)
         {
             string gamma = Path.Combine(r, "GAMMA");
             if (simulate && simProfiles == null) simProfiles = new List<string>(new string[] { "G.A.M.M.A", "GAMMA Coop", "GAMMA COOP STABLE" });
             List<string> profs = simulate ? new List<string>(simProfiles) : Coop.Profiles(gamma);
             string active = simulate ? "GAMMA Coop" : Coop.ActiveProfile(gamma);
-            if (profs.Count <= 1 && selName == null) { SaveFromProfile(r, profs.Count == 1 ? profs[0] : null); return; }
+            if (profs.Count <= 1) { SaveFromProfile(r, profs.Count == 1 ? profs[0] : active); return; }
             Page p = NewPage("СОХРАНИТЬ СБОРКУ — ИЗ КАКОГО ПРОФИЛЯ");
             LW(p, "Выбери профиль MO2, моды которого получат друзья. Сейчас в MO2 выбран: «" + active + "».", CText);
             L(p, "", CText);
             p.Items = new List<string>();
             foreach (string n in profs) p.Items.Add(n + (string.Equals(n, active, StringComparison.OrdinalIgnoreCase) ? "   ← выбран в MO2" : ""));
-            string want = selName ?? active;
-            int ai = profs.FindIndex(delegate (string n) { return string.Equals(n, want, StringComparison.OrdinalIgnoreCase); });
+            int ai = profs.FindIndex(delegate (string n) { return string.Equals(n, active, StringComparison.OrdinalIgnoreCase); });
             p.Sel = ai >= 0 ? ai : 0;
             p.OnEnter = delegate (int i) { if (i >= 0 && i < profs.Count) SaveFromProfile(r, profs[i]); };
-            p.Hot[ConsoleKey.R] = delegate ()
-            {
-                if (p.Sel < 0 || p.Sel >= profs.Count) return;
-                string old = profs[p.Sel];
-                OpenEdit("ПЕРЕИМЕНОВАТЬ ПРОФИЛЬ «" + old + "»", "Латиница, цифры, пробел, . - _ ( ). Mod Organizer должен быть закрыт.", old, delegate (string nn)
-                {
-                    nn = (nn ?? "").Trim();
-                    string err;
-                    if (simulate)
-                    {
-                        err = nn.Length == 0 ? "имя пустое" : null;
-                        if (err == null) simProfiles[simProfiles.IndexOf(old)] = nn;
-                    }
-                    else
-                    {
-                        try { err = Coop.RenameProfile(r, old, nn, Log); }
-                        catch (Exception e) { err = e.Message; }
-                    }
-                    if (err != null) { SetMsg("Не переименовал: " + err, CWarn, 6); return false; }
-                    SetMsg("Профиль переименован: «" + old + "» → «" + nn + "»", COk, 5);
-                    PickSaveProfile(r, nn);
-                    return true;
-                }, "Имя: ");
-            };
-            p.Keys = "[↑↓] Выбрать   [Enter] Собрать из этого профиля   [R] Переименовать   [Esc] Назад";
+            p.Keys = "[↑↓] Выбрать   [Enter] Собрать из этого профиля   [Esc] Назад";
             pg = p;
+        }
+
+        // [R] on the "build ready" screen: renames the profile the build was made from (the build file itself does not change)
+        void RenameSavedProfile(string r, string old, Action<string> done)
+        {
+            OpenEdit("ПЕРЕИМЕНОВАТЬ ПРОФИЛЬ «" + old + "»", "Латиница, цифры, пробел, . - _ ( ). Mod Organizer должен быть закрыт. Сборка не меняется.", old, delegate (string nn)
+            {
+                nn = (nn ?? "").Trim();
+                string err;
+                if (simulate)
+                {
+                    err = nn.Length == 0 ? "имя пустое" : null;
+                    if (err == null && simProfiles != null && simProfiles.IndexOf(old) >= 0) simProfiles[simProfiles.IndexOf(old)] = nn;
+                }
+                else
+                {
+                    try { err = Coop.RenameProfile(r, old, nn, Log); }
+                    catch (Exception e) { err = e.Message; }
+                }
+                if (err != null) { SetMsg("Не переименовал: " + err, CWarn, 6); return false; }
+                SetMsg("Профиль переименован: «" + old + "» → «" + nn + "»", COk, 5);
+                done(nn);
+                return true;
+            }, "Имя: ");
         }
 
         void SaveFromProfile(string r, string profile)
@@ -584,27 +581,30 @@ namespace GammaCoop
                 {
                     if (j.Err != null) { ErrorPage("Не получилось собрать сборку", j.Err); return; }
                     object[] o = (object[])j.Res;
-                    ShowSaved((PackInfo)o[0], (int)o[1]);
+                    ShowSaved((PackInfo)o[0], (int)o[1], r, profile, true);
                 });
             }
         }
 
-        void ShowSaved(PackInfo pk, int files)
+        void ShowSaved(PackInfo pk, int files, string r, string profile, bool first)
         {
-            Log("Сборка сохранена: " + pk.Path + ", " + pk.Mods.Count + " модов, id " + pk.BuildId);
+            if (first) Log("Сборка сохранена: " + pk.Path + ", " + pk.Mods.Count + " модов, id " + pk.BuildId);
             Page p = NewPage("СБОРКА ГОТОВА");
             L(p, "✓ Файл сборки сохранён", COk);
             LW(p, pk.Path, Tone[7]);
+            if (!string.IsNullOrEmpty(profile)) L(p, "Из профиля MO2: «" + profile + "»   ([R] — переименовать его, сборка не изменится)", CText);
             L(p, "Размер " + Mb(pk.Size) + " МБ · файлов " + files + " · id " + pk.BuildId + (pk.HasFiles ? " · список файлов модов есть ✓" : ""), CMuted);
             LW(p, "Моды (" + pk.Mods.Count + "): " + string.Join(", ", pk.Mods.ToArray()), CText);
             L(p, "", CText);
             LW(p, "Отправь этот файл друзьям (например через LocalSend). У них: ярлык «GAMMA Coop» с зажатым Shift → [2] Загрузить сборку (или просто запуск ярлыка — он сам предложит обновиться).", CWarn);
-            p.Keys = "[Enter] В меню   [O] Показать файл в папке";
+            p.Keys = "[Enter] В меню   [O] Показать файл в папке" + (!string.IsNullOrEmpty(profile) ? "   [R] Переименовать профиль" : "");
             p.OnEnter = delegate (int i) { HubHome(); };
             string path = pk.Path;
             p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(path); };
+            if (!string.IsNullOrEmpty(profile))
+                p.Hot[ConsoleKey.R] = delegate () { RenameSavedProfile(r, profile, delegate (string nn) { ShowSaved(pk, files, r, nn, false); }); };
             pg = p;
-            OpenInExplorer(path);
+            if (first) OpenInExplorer(path);
         }
 
         void OpenInExplorer(string path)
@@ -1893,14 +1893,14 @@ namespace GammaCoop
             // [3] save
             HubEnter(2); em("hub: [3] choose profile");
             HubKey(Key(ConsoleKey.UpArrow, '\0')); em("hub: [3] profile G.A.M.M.A selected");
-            HubKey(Key(ConsoleKey.R, 'r')); em("hub: [3] rename profile");
+            HubKey(enter); em("hub: [3] build saved");
+            bool simSaveOk = pg != null && pg.Title == "СБОРКА ГОТОВА";
+            HubKey(Key(ConsoleKey.R, 'r')); em("hub: [3] rename the source profile");
             HubKey(Key(ConsoleKey.End, '\0'));   // the old name comes selected; End keeps it and adds to it
             HubKey(Key(ConsoleKey.Spacebar, ' ')); HubKey(Key(ConsoleKey.D2, '2'));
             lastCharT = -1;   // typed by a person, not a paste burst
-            HubKey(enter); em("hub: [3] profile renamed");
-            bool simRenOk = simProfiles != null && simProfiles.Contains("G.A.M.M.A 2") && pg != null && pg.Items != null && pg.Sel >= 0 && pg.Items[pg.Sel].StartsWith("G.A.M.M.A 2");
-            HubKey(enter); em("hub: [3] build saved");
-            bool simSaveOk = simRenOk && pg != null && pg.Title == "СБОРКА ГОТОВА";
+            HubKey(enter); em("hub: [3] profile renamed after saving");
+            simSaveOk = simSaveOk && simProfiles != null && simProfiles.Contains("G.A.M.M.A 2") && pg != null && pg.Title == "СБОРКА ГОТОВА";
             simProfiles = null;
             HubKey(enter);
 
