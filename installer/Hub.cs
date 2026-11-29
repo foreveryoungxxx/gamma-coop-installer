@@ -119,6 +119,64 @@ namespace GammaCoop
         {
             hubSel = 0;
             if (!simulate && !Resumable() && ((fstate == FolderState.Ours && fprog != null && fprog.Finished) || fstate == FolderState.ExistingGamma)) hubSel = 1;
+            CrashCheck();
+        }
+
+        // ------------------------------------------------------------ [L] Вылеты
+        readonly HashSet<string> crashChecked = new HashSet<string>();
+        string simCrashRoot;           // -Simulate: a fake game folder with fake dumps / logs
+
+        // the game folder the hub already knows (null = none; the simulation never looks at a real folder)
+        string KnownRoot()
+        {
+            if (simulate) return simCrashRoot;
+            if (!string.IsNullOrEmpty(hRoot) && Finder.IsGammaRoot(hRoot)) return hRoot;
+            if (!string.IsNullOrEmpty(root) && Finder.IsGammaRoot(root)) return root;
+            return null;
+        }
+
+        // once per game folder and hub run: save the dumps / logs the game left, tell how many
+        void CrashCheck()
+        {
+            try
+            {
+                string r = KnownRoot();
+                if (r == null || !crashChecked.Add(r.ToLowerInvariant())) return;
+                string last;
+                int n = CrashLogs.Collect(r, out last);
+                Log("Вылеты: сохранено " + n + (n > 0 ? ", " + last : ""));
+                if (n > 0) SetMsg("Сохранено вылетов: " + n + " — смотри [L]", CWarn, 8);
+            }
+            catch (Exception e) { Log("Вылеты: " + e.Message); }
+        }
+
+        void StartCrashes()
+        {
+            string r = KnownRoot();
+            if (r != null) { ShowCrashes(r); return; }
+            PickRoot(null, delegate (string pr) { hRoot = pr; ShowCrashes(pr); });
+        }
+
+        void ShowCrashes(string r)
+        {
+            string last;
+            CrashLogs.Collect(r, out last);
+            List<string[]> list = CrashLogs.List(r);
+            Page p = NewPage("ВЫЛЕТЫ");
+            LW(p, "Сохраняются сюда: " + Path.Combine(r, @"GAMMA Coop\crash_logs"), CMuted);
+            if (!File.Exists(Path.Combine(r, "GAMMA Coop.exe")))
+                LW(p, "Логи сохраняются, когда открыт этот хаб или ярлык GAMMA Coop. Запускай игру через ярлык GAMMA Coop — тогда лог сохранится сразу после вылета.", CWarn);
+            L(p, "", CText);
+            if (list.Count == 0) L(p, "Вылетов не найдено", CText);
+            else
+            {
+                p.Items = new List<string>();
+                foreach (string[] c in list) p.Items.Add(c[1] + "  " + (c[2].Length > 0 ? c[2] : "причина не определена"));
+                p.OnEnter = delegate (int i) { if (i >= 0 && i < list.Count) OpenInExplorer(list[i][0]); };
+                p.Hot[ConsoleKey.O] = delegate () { if (p.Sel >= 0 && p.Sel < list.Count) OpenInExplorer(list[p.Sel][0]); };
+            }
+            p.Keys = list.Count == 0 ? "[Esc] Назад" : "[↑↓] Выбор   [Enter/O] Открыть папку   [Esc] Назад";
+            pg = p;
         }
 
         void HubHome()
@@ -127,6 +185,7 @@ namespace GammaCoop
             job = null; jobDone = null; pg = null; hEdit = false; pathRelaxed = false;
             screen = 3;
             if (pendRoot != null) { try { if (!UpdateGuard.Pending(pendRoot)) pendRoot = null; } catch (Exception) { pendRoot = null; } }
+            CrashCheck();
         }
 
         // ------------------------------------------------------------ page helpers
@@ -177,6 +236,7 @@ namespace GammaCoop
                 case ConsoleKey.G: StartBaseHelper(); break;
                 case ConsoleKey.K: StartKeys(); break;
                 case ConsoleKey.V: StartGfx(); break;
+                case ConsoleKey.L: StartCrashes(); break;
                 case ConsoleKey.R: if (pendRoot != null) ShowPending(pendRoot); break;
                 case ConsoleKey.Enter: HubEnter(hubSel); break;
                 case ConsoleKey.Q:
@@ -259,7 +319,7 @@ namespace GammaCoop
             string keys;
             if (job != null) { DrawJob(t); keys = "[Esc] Отмена"; }
             else if (pg != null) { DrawPage(pg); keys = pg.Keys; }
-            else { DrawMenu(); keys = "[↑↓] Выбор [Enter] Открыть [1-5] Сразу [H] Починка [G] База [K] Клавиши [V] Графика [Esc/Q] Выход"; }
+            else { DrawMenu(); keys = "[↑↓/Enter] Выбор [1-5] Сразу [H] Починка [G] База [K] Клавиши [V] Графика [L] Вылеты [Esc/Q] Выход"; }
             if (hEdit) keys = "[Enter] Дальше   [Ctrl+V] Заменить путь   [Esc] Отмена";
             if (msg != null && now < msgUntil && !hEdit) PutC(34, msg, msgColor);
             else Markup((W - keys.Length) / 2, 34, keys, CMuted);
@@ -481,7 +541,7 @@ namespace GammaCoop
             L(p, "Размер " + Mb(pk.Size) + " МБ · файлов " + files + " · id " + pk.BuildId + (pk.HasFiles ? " · список файлов модов есть ✓" : ""), CMuted);
             LW(p, "Моды (" + pk.Mods.Count + "): " + string.Join(", ", pk.Mods.ToArray()), CText);
             L(p, "", CText);
-            LW(p, "Отправь этот файл друзьям (например через LocalSend). У них: ярлык «GAMMA Coop — сборка» → [2] Загрузить сборку.", CWarn);
+            LW(p, "Отправь этот файл друзьям (например через LocalSend). У них: ярлык «GAMMA Coop» с зажатым Shift → [2] Загрузить сборку (или просто запуск ярлыка — он сам предложит обновиться).", CWarn);
             p.Keys = "[Enter] В меню   [O] Показать файл в папке";
             p.OnEnter = delegate (int i) { HubHome(); };
             string path = pk.Path;
@@ -1056,7 +1116,7 @@ namespace GammaCoop
                     LW(d, (string)o[0], Tone[7]);
                     L(d, "Модов в нём: " + o[1], CMuted);
                     L(d, "", CText);
-                    LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop — сборка» → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит эти моды.", CWarn);
+                    LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит эти моды.", CWarn);
                     string path = (string)o[0];
                     d.Keys = "[Enter] В меню   [O] Показать файл в папке";
                     d.OnEnter = delegate (int k) { HubHome(); };
@@ -1895,6 +1955,29 @@ namespace GammaCoop
             gfxOk += "/" + (pg == null).ToString();
             screen = 3; pg = null;
 
+            // [L] crash logs: a fake game folder with two dumps (an old one, a new one with a FATAL ERROR log); opening the hub saves them
+            string crashOk = "no";
+            string crashTmp = Path.Combine(Path.GetTempPath(), "gc_hubcrash_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                MakeCrashRoot(crashTmp);
+                simCrashRoot = crashTmp;
+                crashChecked.Clear();
+                CrashCheck();
+                string cm = msg ?? "";
+                em("hub: crash logs saved on open");
+                HubKey(Key(ConsoleKey.L, 'l')); em("hub: [L] crashes");
+                bool two = pg != null && pg.Title == "ВЫЛЕТЫ" && pg.Items != null && pg.Items.Count == 2;
+                HubKey(Key(ConsoleKey.DownArrow, '\0')); em("hub: [L] crashes, next");
+                HubKey(enter);
+                bool sel = pg != null && pg.Sel == 1;
+                HubKey(esc); em("hub: [L] back");
+                crashOk = (cm.Contains("Сохранено вылетов: 2") && two && sel && pg == null).ToString();
+            }
+            catch (Exception ex) { crashOk = "ошибка " + ex.Message; }
+            finally { simCrashRoot = null; crashChecked.Clear(); try { Directory.Delete(crashTmp, true); } catch (Exception) { } }
+            screen = 3; pg = null; msg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -1910,7 +1993,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }

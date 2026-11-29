@@ -202,7 +202,7 @@ namespace GammaCoop
             {
                 string old = dest + ".old-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
                 Directory.Move(dest, old);
-                if (log != null) log("Прежняя база не удалена, переименована: " + old);
+                if (log != null) log("Прежняя база переименована (удалится, когда новая проверена): " + old);
             }
             Directory.Move(part, dest);
         }
@@ -426,9 +426,27 @@ namespace GammaCoop
                 if (w == "have") { have.Add(repo); if (log != null) log("База " + repo + ": коммит " + sha.Substring(0, 7) + " уже есть в GAMMA\\downloads"); }
                 else net.Add(repo);
             }
+            // the new base is in place and has the needed commit: the renamed previous copies (several GB each) are no longer needed
+            List<string> done = new List<string>(have); done.AddRange(own); done.AddRange(zip);
+            foreach (string repo in done) DropOld(dl, repo, log);
             string sum = BaseSummary(have, own, zip, net);
             if (log != null) log(sum);
             return sum;
+        }
+
+        // deletes GAMMA\downloads\<repo>.git.old-* folders left by PutInPlace (hard-linked pack files only lose one link)
+        static void DropOld(string dl, string repo, Action<string> log)
+        {
+            try
+            {
+                if (!Directory.Exists(dl)) return;
+                foreach (string d in Directory.GetDirectories(dl, repo + ".git.old-*"))
+                {
+                    try { Safety.DeleteDir(dl, d); if (log != null) log("Удалена прежняя копия базы: " + d); }
+                    catch (Exception e) { if (log != null) log("Прежняя копия базы не удалена (" + d + "): " + e.Message); }
+                }
+            }
+            catch (Exception) { }
         }
 
         // the CLI's marker must say what is really extracted now (the official launcher may have put newer files there)

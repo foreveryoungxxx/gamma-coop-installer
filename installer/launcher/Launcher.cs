@@ -1,5 +1,5 @@
 ﻿// GAMMA Coop launcher: starts Mod Organizer 2 and bridges Discord Rich Presence.
-// Build: csc.exe /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll Launcher.cs
+// Build: csc.exe /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll Launcher.cs CrashLogs.cs
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -647,22 +647,83 @@ static class Launcher
                 if (!MoRunning()) StartMo(mo, gammaDir);
                 return 0;
             }
+            // Shift held while opening the shortcut: the GAMMA Coop hub (builds, keys, graphics...) instead of the game
+            if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift && OpenHub()) return 0;
             if (!MoRunning() && !GameRunning() && OfferUpdate()) return 0;
+            if (!GameRunning()) CollectCrashes("start");
             if (!MoRunning()) StartMo(mo, gammaDir);
             Loop();
         }
         return 0;
     }
 
+    // saves the dumps / logs of crashes that are not saved yet; returns the folder of the newest one ("" = nothing new)
+    static string CollectCrashes(string why)
+    {
+        string folder;
+        int n = CrashLogs.Collect(root, out folder);
+        Log("crash logs (" + why + "): saved " + n + (n > 0 ? ", " + folder : ""));
+        return n > 0 ? folder : "";
+    }
+
+    static void ShowCrashNotice(string folder)
+    {
+        Thread t = new Thread(delegate ()
+        {
+            try
+            {
+                string msg = "Игра вылетела. Лог и дамп сохранены: GAMMA Coop\\crash_logs\\" + Path.GetFileName(folder) + "\n\nОткрыть папку?";
+                if (MessageBox.Show(msg, "GAMMA Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    Process.Start("explorer.exe", "\"" + folder + "\"");
+            }
+            catch (Exception e) { Log("crash notice failed: " + e.Message); }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    static bool OpenHub()
+    {
+        try
+        {
+            string appBat = Path.Combine(root, @"GAMMA Coop\app\GAMMA Coop.bat");
+            if (!File.Exists(appBat)) { Log("no hub: " + appBat); return false; }
+            ProcessStartInfo psi = new ProcessStartInfo(appBat);
+            psi.WorkingDirectory = Path.GetDirectoryName(appBat);
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+            Log("Shift held: started the hub");
+            return true;
+        }
+        catch (Exception e) { Log("cannot start the hub: " + e.Message); return false; }
+    }
+
+    // MO2 profile to play: the one the last build went into (GAMMA Coop\play_profile.txt), else "GAMMA Coop" if it exists; null = MO2's own choice
+    static string PlayProfile(string gammaDir)
+    {
+        string name = null;
+        try
+        {
+            string f = Path.Combine(root, @"GAMMA Coop\play_profile.txt");
+            if (File.Exists(f)) name = File.ReadAllText(f).Trim();
+        }
+        catch (Exception) { }
+        if (string.IsNullOrEmpty(name)) name = "GAMMA Coop";
+        if (name.IndexOfAny(new char[] { '"', '\\', '/' }) >= 0) return null;
+        return File.Exists(Path.Combine(gammaDir, @"profiles\" + name + @"\modlist.txt")) ? name : null;
+    }
+
     static void StartMo(string mo, string dir)
     {
         try
         {
+            string prof = PlayProfile(dir);
             ProcessStartInfo psi = new ProcessStartInfo(mo);
+            if (prof != null) psi.Arguments = "-p \"" + prof + "\"";
             psi.WorkingDirectory = dir;
             psi.UseShellExecute = true;
             Process.Start(psi);
-            Log("started ModOrganizer");
+            Log("started ModOrganizer" + (prof != null ? ", profile " + prof : ""));
         }
         catch (Exception e) { Log("cannot start MO2: " + e.Message); }
     }
@@ -674,12 +735,23 @@ static class Launcher
         long nextRpc = 0;
         Discord dc = new Discord();
         string lastSent = null;
+        bool prevGame = false;
+        long crashCheckAt = 0;   // 5 s after the game closed: look for a new crash dump / log
 
         while (true)
         {
             try
             {
                 bool game = GameRunning();
+                if (prevGame && !game) crashCheckAt = sw.ElapsedMilliseconds + 5000;
+                if (game) crashCheckAt = 0;
+                prevGame = game;
+                if (crashCheckAt > 0 && sw.ElapsedMilliseconds >= crashCheckAt)
+                {
+                    crashCheckAt = 0;
+                    string cf = CollectCrashes("game closed");
+                    if (cf.Length > 0) ShowCrashNotice(cf);
+                }
                 if (game || MoRunning()) lastAlive = sw.ElapsedMilliseconds;
                 else if (sw.ElapsedMilliseconds - lastAlive > 15000) break;
 

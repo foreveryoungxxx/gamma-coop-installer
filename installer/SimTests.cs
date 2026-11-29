@@ -363,6 +363,110 @@ namespace GammaCoop
         }
 
         // key editor: reading user.ltx / axr_options.ltx, conflicts, in-place edits, host keys from a build file
+        // a tiny minidump: header, a ModuleList (one module) and an Exception stream (exception code + address)
+        static byte[] MiniDump(uint code, ulong modBase, uint modSize, string modPath, ulong addr)
+        {
+            byte[] nm = Encoding.Unicode.GetBytes(modPath);
+            int nameRva = 168, excRva = (nameRva + 4 + nm.Length + 2 + 7) / 8 * 8;
+            byte[] b = new byte[excRva + 168];
+            Buffer.BlockCopy(Encoding.ASCII.GetBytes("MDMP"), 0, b, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(2u), 0, b, 8, 4);        // streams
+            Buffer.BlockCopy(BitConverter.GetBytes(32u), 0, b, 12, 4);      // directory at 32
+            Buffer.BlockCopy(BitConverter.GetBytes(4u), 0, b, 32, 4);       // stream 4: ModuleList at 56
+            Buffer.BlockCopy(BitConverter.GetBytes(112u), 0, b, 36, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(56u), 0, b, 40, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(6u), 0, b, 44, 4);       // stream 6: Exception
+            Buffer.BlockCopy(BitConverter.GetBytes(168u), 0, b, 48, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)excRva), 0, b, 52, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(1u), 0, b, 56, 4);       // one module
+            Buffer.BlockCopy(BitConverter.GetBytes(modBase), 0, b, 60, 8);
+            Buffer.BlockCopy(BitConverter.GetBytes(modSize), 0, b, 68, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)nameRva), 0, b, 80, 4);   // module entry at 60, name rva at +20
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)nm.Length), 0, b, nameRva, 4);
+            Buffer.BlockCopy(nm, 0, b, nameRva + 4, nm.Length);
+            Buffer.BlockCopy(BitConverter.GetBytes(code), 0, b, excRva + 8, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(addr), 0, b, excRva + 8 + 16, 8);
+            return b;
+        }
+
+        const ulong CrashBase = 0x140000000UL;
+
+        static void PutDump(string logs, string name, uint code, uint offset, DateTime t)
+        {
+            string f = Path.Combine(logs, name);
+            File.WriteAllBytes(f, MiniDump(code, CrashBase, 0x2000000, @"D:\GAMES\ANOMALY\bin\AnomalyDX11AVX.exe", CrashBase + offset));
+            File.SetLastWriteTime(f, t);
+        }
+
+        static void PutLog(string logs, string name, string text, DateTime t)
+        {
+            string f = Path.Combine(logs, name);
+            File.WriteAllText(f, text, new UTF8Encoding(false));
+            File.SetLastWriteTime(f, t);
+        }
+
+        // a fake game folder (nothing real is touched): MO2 profile, the game exe, an old dump and a newer one with a FATAL ERROR log
+        static void MakeCrashRoot(string d)
+        {
+            WF(d, @"GAMMA\ModOrganizer.exe", "x");
+            WF(d, @"GAMMA\ModOrganizer.ini", "[General]\r\nselected_profile=@ByteArray(GAMMA COOP TEST)\r\n");
+            WF(d, @"ANOMALY\bin\AnomalyDX11AVX.exe", "x");
+            string logs = Path.Combine(d, @"ANOMALY\appdata\logs");
+            Directory.CreateDirectory(logs);
+            DateTime t = new DateTime(2026, 11, 28, 23, 57, 3);
+            PutDump(logs, "xray_player_11-26-26_20-00-00.mdmp", 0xC0000005, 0x6819DE, t.AddDays(-2));
+            PutDump(logs, "xray_player_11-28-26_23-57-03.mdmp", 0xC0000005, 0xEEC903, t);
+            PutLog(logs, "xray_tester.log", "start\r\nFATAL ERROR\r\n[error]Expression : not a number\r\nstack\r\n", t.AddMinutes(1));
+        }
+
+        string TestCrashLogs(string tmp)
+        {
+            string r1 = Path.Combine(tmp, "crash1");
+            MakeCrashRoot(r1);
+            string last;
+            if (CrashLogs.Collect(r1, out last) != 2) return TFail("краш-логи: ожидалось 2");
+            List<string[]> ls = CrashLogs.List(r1);
+            if (ls.Count != 2 || !ls[0][0].EndsWith("2026-11-28_23-57-03") || ls[0][1] != "28.11 23:57") return TFail("краш-логи: список " + ls.Count);
+            if (ls[0][2] != "движок: AnomalyDX11AVX.exe+0xEEC903" || ls[1][2] != "движок: AnomalyDX11AVX.exe+0x6819DE") return TFail("краш-логи: причина " + ls[0][2] + " / " + ls[1][2]);
+            if (last != ls[0][0]) return TFail("краш-логи: lastFolder");
+            if (!File.Exists(Path.Combine(ls[0][0], "xray_tester.log")) || !File.Exists(Path.Combine(ls[0][0], "xray_player_11-28-26_23-57-03.mdmp"))) return TFail("краш-логи: новый дамп без лога");
+            if (File.Exists(Path.Combine(ls[1][0], "xray_tester.log"))) return TFail("краш-логи: старый дамп получил чужой лог");
+            string infoB = File.ReadAllText(Path.Combine(ls[0][0], "info.txt"), Encoding.UTF8), infoA = File.ReadAllText(Path.Combine(ls[1][0], "info.txt"), Encoding.UTF8);
+            if (!infoB.Contains("0xC0000005") || !infoB.Contains("FATAL ERROR") || !infoB.Contains("GAMMA COOP TEST") || !infoB.Contains("AnomalyDX11AVX.exe")) return TFail("краш-логи: info нового: " + infoB);
+            if (!infoA.Contains("Лог этой игры уже перезаписан")) return TFail("краш-логи: info старого");
+            if (CrashLogs.Collect(r1, out last) != 0 || last != "") return TFail("краш-логи: повторный сбор");
+
+            // heap corruption wording + a garbage dump (no exception, the folder is still made) + the same dump time twice
+            string logs = Path.Combine(r1, @"ANOMALY\appdata\logs");
+            DateTime t2 = new DateTime(2026, 11, 29, 10, 0, 0);
+            PutDump(logs, "xray_player_h.mdmp", 0xC0000374, 0x10, t2);
+            File.WriteAllBytes(Path.Combine(logs, "xray_player_bad.mdmp"), new byte[] { 1, 2, 3, 4, 5 });
+            File.SetLastWriteTime(Path.Combine(logs, "xray_player_bad.mdmp"), t2);
+            if (CrashLogs.Collect(r1, out last) != 2) return TFail("краш-логи: heap + мусор");
+            ls = CrashLogs.List(r1);
+            string heap = "", bad = "";
+            foreach (string[] c in ls) { string txt = File.ReadAllText(Path.Combine(c[0], "info.txt"), Encoding.UTF8); if (txt.Contains("0xC0000374")) heap = txt; if (txt.Contains("не удалось прочитать дамп")) bad = txt; }
+            if (!heap.Contains("повреждение памяти (heap)") || bad.Length == 0) return TFail("краш-логи: heap/мусор");
+            if (!Directory.Exists(Path.Combine(r1, @"GAMMA Coop\crash_logs\2026-11-29_10-00-00")) || !Directory.Exists(Path.Combine(r1, @"GAMMA Coop\crash_logs\2026-11-29_10-00-00_2"))) return TFail("краш-логи: _2");
+
+            // a log with FATAL ERROR and no dump: saved once
+            string r2 = Path.Combine(tmp, "crash2");
+            string logs2 = Path.Combine(r2, @"ANOMALY\appdata\logs");
+            Directory.CreateDirectory(logs2);
+            PutLog(logs2, "xray_u.log", "a\r\nb\r\nFATAL ERROR\r\n[error]Description : bad script thing\r\n", new DateTime(2026, 11, 29, 12, 0, 0));
+            if (CrashLogs.Collect(r2, out last) != 1) return TFail("краш-логи: лог без дампа");
+            ls = CrashLogs.List(r2);
+            if (ls.Count != 1 || !ls[0][2].StartsWith("скрипт: ") || !ls[0][2].Contains("bad script thing") || !File.Exists(Path.Combine(ls[0][0], "xray_u.log"))) return TFail("краш-логи: скрипт " + (ls.Count > 0 ? ls[0][2] : ""));
+            if (CrashLogs.Collect(r2, out last) != 0) return TFail("краш-логи: лог без дампа повторно");
+            // a log without FATAL ERROR and no dump: nothing
+            string r3 = Path.Combine(tmp, "crash3");
+            Directory.CreateDirectory(Path.Combine(r3, @"ANOMALY\appdata\logs"));
+            PutLog(Path.Combine(r3, @"ANOMALY\appdata\logs"), "xray_u.log", "all fine\r\n", DateTime.Now);
+            if (CrashLogs.Collect(r3, out last) != 0 || Directory.Exists(Path.Combine(r3, "GAMMA Coop"))) return TFail("краш-логи: нормальный лог");
+            if (CrashLogs.Collect(Path.Combine(tmp, "nothing-here"), out last) != 0) return TFail("краш-логи: нет папки");
+            return "OK";
+        }
+
         string TestKeys(string tmp)
         {
             string d = Path.Combine(tmp, "keys");
@@ -636,7 +740,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys, gfx;
+            string gitBase, keys, gfx, crash;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -646,10 +750,11 @@ namespace GammaCoop
                 try { gitBase = TestBase(tmp); } catch (Exception e) { gitBase = TFail("исключение " + e); }
                 try { keys = TestKeys(tmp); } catch (Exception e) { keys = TFail("исключение " + e); }
                 try { gfx = TestGraphics(); } catch (Exception e) { gfx = TFail("исключение " + e); }
+                try { crash = TestCrashLogs(tmp); } catch (Exception e) { crash = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\"}";
         }
     }
 }

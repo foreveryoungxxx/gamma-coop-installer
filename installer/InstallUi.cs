@@ -279,7 +279,7 @@ namespace GammaCoop
             Ln(l, c, "✓", COk);
             Ln(l, c, eng.RepairZip != null ? "Готово. Моды из файла починки установлены." : (eng.Load ? "Готово. Сборка применена." : (rep ? "Готово. Кооп починен." : "Готово. " + pass.Name + " стоит в " + root + ".")), Tone[7]);
             Ln(l, c, "", CText);
-            Ln(l, c, "На рабочем столе есть ярлыки «GAMMA Coop», «GAMMA Coop — сборка» и инструкция.", CText);
+            Ln(l, c, "На рабочем столе: ярлык «GAMMA Coop» (с зажатым Shift — открывает это окно) и инструкция.", CText);
             Ln(l, c, "", CText);
             if (!rep)
             {

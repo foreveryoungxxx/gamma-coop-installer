@@ -608,8 +608,14 @@ namespace GammaCoop
                     if (File.Exists(CoopMcmFile(gamma))) AddCoopMcmToModlist(ml, log);
                     SelectProfile(gamma, root, backupDir, CoopProfile, log);
                 }
+                // the GAMMA Coop launcher opens MO2 on the profile the build went into
+                string playFile = PlayProfileFile(root);
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(playFile));
+                File.WriteAllText(playFile, coopProfile ? CoopProfile : profile, new UTF8Encoding(false));
             }
         }
+
+        public static string PlayProfileFile(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\play_profile.txt"); }
 
         // the host's text configs of stock mods ("configs/<mod>/<path>"): only files that differ are replaced (old ones go to the backup folder).
         // false = aborted

@@ -1079,7 +1079,9 @@ namespace GammaCoop
             try
             {
                 string src = Path.Combine(appDir, @"launcher\Launcher.cs");
+                string crashSrc = Path.Combine(appDir, @"launcher\CrashLogs.cs");
                 string guide = Path.Combine(appDir, @"guide\guide.html");
+                if (!File.Exists(crashSrc)) { Fail(@"Нет файла installer\launcher\CrashLogs.cs — ярлык не собрать."); return false; }
                 if (!File.Exists(src)) { Fail(@"Нет файла installer\launcher\Launcher.cs — ярлык не собрать."); return false; }
                 if (!File.Exists(guide)) { Fail(@"Нет файла installer\guide\guide.html — инструкцию не положить."); return false; }
                 string csc = Path.Combine(Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows", @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
@@ -1087,7 +1089,7 @@ namespace GammaCoop
                 string args = "/nologo /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /out:" + Q(exeOut);
                 string ico = Path.Combine(appDir, @"launcher\icon.ico");
                 if (File.Exists(ico)) args += " /win32icon:" + Q(ico);
-                args += " " + Q(src);
+                args += " " + Q(src) + " " + Q(crashSrc);
                 ProcessStartInfo psi = new ProcessStartInfo(csc, args);
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
@@ -1112,11 +1114,11 @@ namespace GammaCoop
                 Directory.CreateDirectory(desk);
                 File.Copy(guide, Path.Combine(desk, guideName), true);
                 Coop.MakeShortcut(Path.Combine(desk, "GAMMA Coop.lnk"), exeOut, root);
-                // the installer itself goes into the game folder, with a second shortcut that opens the hub ([2] Загрузить сборку)
+                // the installer itself goes into the game folder; one shortcut only: the launcher opens the hub when Shift is held
                 Coop.CopyApp(appDir, root, log);
-                string appBat = Path.Combine(root, @"GAMMA Coop\app\GAMMA Coop.bat");
-                if (File.Exists(appBat)) Coop.MakeShortcut(Path.Combine(desk, "GAMMA Coop — сборка.lnk"), appBat, Path.GetDirectoryName(appBat), exeOut);
-                else log("Нет app\\GAMMA Coop.bat — второй ярлык не создан");
+                string oldLnk = Path.Combine(desk, "GAMMA Coop — сборка.lnk");   // second shortcut of older versions
+                try { if (File.Exists(oldLnk)) { File.Delete(oldLnk); log("Убран старый второй ярлык: " + oldLnk); } }
+                catch (Exception e) { log("Старый ярлык не убран: " + e.Message); }
                 PackInfo wi = applied ?? PickPack();
                 Coop.WriteInstalled(root, wi);
                 log("Ярлыки на рабочем столе и инструкция готовы, installed.json записан");
