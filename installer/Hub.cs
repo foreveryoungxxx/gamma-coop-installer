@@ -513,13 +513,40 @@ namespace GammaCoop
             {
                 hRoot = r;
                 if (!simulate) WriteLastRoot(r);
+                PickSaveProfile(r);
+            });
+        }
+
+        // which MO2 profile the build is made from: the one selected in MO2 is preselected
+        void PickSaveProfile(string r)
+        {
+            string gamma = Path.Combine(r, "GAMMA");
+            List<string> profs = simulate ? new List<string>(new string[] { "G.A.M.M.A", "GAMMA Coop", "GAMMA COOP STABLE" }) : Coop.Profiles(gamma);
+            string active = simulate ? "GAMMA Coop" : Coop.ActiveProfile(gamma);
+            if (profs.Count <= 1) { SaveFromProfile(r, profs.Count == 1 ? profs[0] : null); return; }
+            Page p = NewPage("СОХРАНИТЬ СБОРКУ — ИЗ КАКОГО ПРОФИЛЯ");
+            LW(p, "Выбери профиль MO2, моды которого получат друзья. Сейчас в MO2 выбран: «" + active + "».", CText);
+            L(p, "", CText);
+            p.Items = new List<string>();
+            foreach (string n in profs) p.Items.Add(n + (string.Equals(n, active, StringComparison.OrdinalIgnoreCase) ? "   ← выбран в MO2" : ""));
+            int ai = profs.FindIndex(delegate (string n) { return string.Equals(n, active, StringComparison.OrdinalIgnoreCase); });
+            p.Sel = ai >= 0 ? ai : 0;
+            p.OnEnter = delegate (int i) { if (i >= 0 && i < profs.Count) SaveFromProfile(r, profs[i]); };
+            p.Keys = "[↑↓] Выбрать   [Enter] Собрать из этого профиля   [Esc] Назад";
+            pg = p;
+        }
+
+        void SaveFromProfile(string r, string profile)
+        {
+            {
+                if (profile != null) Log("Сборка из профиля: " + profile);
                 string outDir = SaveDir();
                 string outZip = Path.Combine(outDir, Coop.NewBuildName());
                 RunJob("Собираю сборку из твоей игры (файлы игры только читаются)…", delegate (Job j)
                 {
                     if (simulate) { SimWork(j, "сжимаю файлы: 1200 / 1743", 1500); return new object[] { SimPack(), 1743 }; }
                     string res = Coop.Build(r, outZip, Log, Path.Combine(appDir, "passport"),
-                        delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; });
+                        delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; }, profile);
                     PackInfo pk = Coop.Probe(outZip);
                     if (pk == null) throw new Exception("собранный файл не открывается: " + outZip);
                     return new object[] { pk, int.Parse(res.Split('|')[0], Inv) };
@@ -529,7 +556,7 @@ namespace GammaCoop
                     object[] o = (object[])j.Res;
                     ShowSaved((PackInfo)o[0], (int)o[1]);
                 });
-            });
+            }
         }
 
         void ShowSaved(PackInfo pk, int files)
@@ -1834,7 +1861,10 @@ namespace GammaCoop
             HubKey(Key(ConsoleKey.DownArrow, '\0')); em("hub: menu, [2] selected");
 
             // [3] save
-            HubEnter(2); em("hub: [3] build saved");
+            HubEnter(2); em("hub: [3] choose profile");
+            HubKey(Key(ConsoleKey.UpArrow, '\0')); em("hub: [3] profile G.A.M.M.A selected");
+            HubKey(enter); em("hub: [3] build saved");
+            bool simSaveOk = pg != null && pg.Title == "СБОРКА ГОТОВА";
             HubKey(enter);
 
             // [2] load: the same build is already installed
@@ -1993,7 +2023,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }

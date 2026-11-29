@@ -236,6 +236,25 @@ namespace GammaCoop
             return "G.A.M.M.A";
         }
 
+        // MO2 profiles that have a mod list (folder names in GAMMA\profiles), sorted
+        public static List<string> Profiles(string gamma)
+        {
+            List<string> r = new List<string>();
+            try
+            {
+                string dir = System.IO.Path.Combine(gamma, "profiles");
+                if (Directory.Exists(dir))
+                    foreach (string d in Directory.GetDirectories(dir))
+                    {
+                        string n = System.IO.Path.GetFileName(d);
+                        if (ValidName(n) && File.Exists(System.IO.Path.Combine(d, "modlist.txt"))) r.Add(n);
+                    }
+            }
+            catch (Exception) { }
+            r.Sort(StringComparer.OrdinalIgnoreCase);
+            return r;
+        }
+
         // HEAD commit of a git repo folder (loose ref file, or packed-refs); null when unreadable.
         // stamp = when it last changed (UTC): the ref file / packed-refs / HEAD that was read (not .git\index: plain `git status` rewrites it)
         static string ReadHeadT(string repoDir, out DateTime stamp)
@@ -1336,9 +1355,16 @@ namespace GammaCoop
 
         public static string Build(string hostRoot, string outZip, Action<string> log, string passportDir, Action<double, string> prog, Func<bool> aborted)
         {
+            return Build(hostRoot, outZip, log, passportDir, prog, aborted, null);
+        }
+
+        // profile = MO2 profile to build from (null = the one selected in MO2)
+        public static string Build(string hostRoot, string outZip, Action<string> log, string passportDir, Action<double, string> prog, Func<bool> aborted, string profile)
+        {
             string gamma = System.IO.Path.Combine(hostRoot, "GAMMA");
             string anomaly = System.IO.Path.Combine(hostRoot, "ANOMALY");
-            string profile = ActiveProfile(gamma);
+            if (string.IsNullOrEmpty(profile) || !ValidName(profile)) profile = ActiveProfile(gamma);
+            log("Сборка из профиля MO2: " + profile);
             string ml = System.IO.Path.Combine(gamma, @"profiles\" + profile + @"\modlist.txt");
             List<string> names = new List<string>();     // entry names
             List<string> srcs = new List<string>();      // source files
