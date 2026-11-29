@@ -486,6 +486,148 @@ namespace GammaCoop
             return "OK";
         }
 
+        static GfxRow GR(GfxModel m, string cmd)
+        {
+            foreach (GfxRow r in m.Rows) if (r.Cmd == cmd) return r;
+            return null;
+        }
+
+        // graphics screen: the option table of the menu script, presets, writing user.ltx + axr_options.ltx, recommendation, the host-file merge
+        string TestGraphics()
+        {
+            string ltx = "_preset Default\r\nr2_sun_quality st_opt_medium\r\nrs_vis_distance 1.\r\nr__geometry_lod 1.5\r\ntexture_lod 0\r\nr__tf_aniso 16\r\nr__detail_density 0.8\r\nr__detail_radius 90\r\n"
+                + "r__enable_grass_shadow off\r\nr2_smaa off\r\nrenderer renderer_r4\r\nssfx_wetness_enabled on\r\nbind forward kW\r\nbind custom21 kLMENU\r\nr2_sunshafts_mode volumetric\r\nr2_sunshafts_quality st_opt_high\r\n"
+                + "r2_volumetric_lights on\r\nr3_volumetric_smoke off\r\nr3_dynamic_wet_surfaces on\r\nr2_soft_particles off\r\nfov 95.\r\nvid_mode 1440x1080\r\nunrelated_cmd 1\r\n";
+            string axr = "[mcm]\r\n        a/b_key                          = 56\r\n\r\n[options]\r\n        gameplay/x                       = 1\r\n        video/advanced/detail_density    = 0.8\r\n        video/advanced/grass_shadow      = false\r\n"
+                + "        video/advanced/sun_quality       = st_opt_medium\r\n        video/advanced/vis_distance      = 1\r\n        video/advanced/tf_aniso          = 9\r\n        video/advanced/soft_particles    = false\r\n"
+                + "        video/advanced/smaa              = off\r\n        video/advanced/texture_lod       = 1\r\n        video/basic/screen_mode          = 2\r\n        video/basic/fov                  = 95\r\n";
+            string script = "function init_opt_base()\r\noptions = {\r\n{ id= \"video\"            ,gr={\r\n\t{ id= \"basic\"      \t,sh=true ,gr={\r\n"
+                + "\t\t{ id= \"fov\"  \t,type= \"track\"    ,val= 2\t,cmd= \"fov\"\t,min= 20    ,max= 120  ,step= 1 },\r\n"
+                + "\t\t{ id= \"screen_mode\"  ,type= \"radio_h\"  ,val= 2\t,content= {{1,\"fullscreen\"} , {2,\"borderless\"} , {3,\"windowed\"}} \t,functor = {func_screen_mode}\t},\r\n},},\r\n"
+                + "\t{ id= \"advanced\"\t,sh=true ,gr={\r\n"
+                + "\t\t{ id= \"vis_distance\"  ,type= \"track\"    ,val= 2\t,cmd= \"rs_vis_distance\"\t,min= 0.4   ,max= 1.5 },\r\n"
+                + "\t\t--{ id= \"texture_lod\"  ,type= \"track\"\t,cmd= \"texture_lod\" },\r\n"
+                + "\t\t{ id= \"tf_aniso\"  ,type= \"track\"\t,cmd= \"r__tf_aniso\"\t,vid= true\t},\r\n"
+                + "\t\t{ id= \"smaa\"  ,type= \"list\"\t,cmd= \"r2_smaa\"\t,content={ {\"off\",\"st_opt_off\"},{\"low\",\"st_opt_low\"} } ,precondition= {for_renderer,\"renderer_r4\"}, },\r\n"
+                + "\t\t{ id= \"soft_particles\"  ,type= \"check\"\t,cmd= \"r2_soft_particles\"\t,precondition= {for_renderer,\"renderer_r4\"} },\r\n"
+                + "\t\t{ id= \"detail_density\"  ,type= \"track\"\t,cmd= \"r__detail_density\"\t,min= 0.04  ,max= 1  ,invert= true },\r\n"
+                + "\t\t{ id= \"grass_shadow\"  ,type= \"check\"\t,cmd= \"r__enable_grass_shadow\" },\r\n"
+                + "\t\t{ id= \"sun_quality\"  ,type= \"list\"\t,cmd= \"r2_sun_quality\"\t,content={cont_sun_quality} },\r\n"
+                + "},},\r\n},},\r\n}\r\nend\r\nfunction init_opt_coder()\r\nlocal x = { id= \"zzz\", cmd= \"vid_mode\" }\r\nend\r\n";
+
+            // the table of the menu: group path, no commented-out option, nothing from the code below the table
+            List<GfxOpt> ol = Graphics.ParseOptions(script);
+            GfxOpt od = null;
+            foreach (GfxOpt o in ol) if (o.Cmd == "r__detail_density") od = o;
+            if (ol.Count != 9 || od == null || od.Path != "video/advanced/detail_density" || od.Type != "track") return TFail("таблица меню: " + ol.Count);
+            foreach (GfxOpt o in ol) if (o.Cmd == "texture_lod" || o.Cmd == "vid_mode") return TFail("таблица меню: лишняя опция " + o.Cmd);
+
+            GfxInput gi = new GfxInput();
+            gi.UserLtx = ltx; gi.AxrText = axr; gi.Script = script;
+            gi.Hw.Gpu = "Test GPU"; gi.Hw.VramGb = 12; gi.Hw.Cpu = "Test CPU"; gi.Hw.RamGb = 32; gi.Hw.Native = "2560x1440"; gi.Hw.Hz = 180;
+            gi.Modes.AddRange(new string[] { "1280x720", "1920x1080", "2560x1440" });
+            GfxModel m = Graphics.Build(gi);
+            if (m.Rows.Count != 22 || m.Reco != 3 || !m.HwKnown || Graphics.ChangedCount(m) != 0 || Graphics.CurrentPreset(m) != -1) return TFail("модель: " + m.Rows.Count + "/" + m.Reco + "/" + Graphics.CurrentPreset(m));
+            GfxRow rd = GR(m, "r__detail_density"), rg = GR(m, "r__geometry_lod"), rs = GR(m, "rs_screenmode"), rt = GR(m, "texture_lod"), rf = GR(m, "fov"), rv = GR(m, "vid_mode");
+            if (rd.OptPath != "video/advanced/detail_density" || !rd.InAxr || rg.OptPath != "" || rt.OptPath != "" || rs.OptPath != "video/basic/screen_mode" || rs.OptType != "screenmode" || !rs.InAxr) return TFail("сопоставление команд и опций");
+            if (rf.Vals[0] != "20" || rf.Vals[rf.Vals.Count - 1] != "120" || rf.Vals.IndexOf("95") < 0) return TFail("FOV: диапазон из меню");
+            if (rv.Label("2560x1440") != "2560x1440 (родное)" || !Graphics.NonNativeNote(m).Contains("(2560x1440)") || rv.Vals.IndexOf("1440x1080") < 0) return TFail("разрешение: родное / заметка");
+            if (rd.Label("0.8") != "21%" || rt.Label("0") != "Максимум" || GR(m, "r__framelimit").Vals.IndexOf("180") < 0 || GR(m, "r__framelimit").Label("0") != "Нет") return TFail("подписи значений");
+
+            // preset 3 (High): only the rows that differ are written; CRLF and every other line (renderer, ssfx_*, binds) stay
+            Graphics.ApplyPreset(m, 2);
+            if (Graphics.CurrentPreset(m) != 2) return TFail("«Сейчас» после пресета 3: " + Graphics.CurrentPreset(m));
+            string eu = ltx.Replace("r__geometry_lod 1.5", "r__geometry_lod 1.25").Replace("r__detail_density 0.8", "r__detail_density 0.45").Replace("r2_sun_quality st_opt_medium", "r2_sun_quality st_opt_high")
+                .Replace("r2_sunshafts_quality st_opt_high", "r2_sunshafts_quality st_opt_medium").Replace("r3_volumetric_smoke off", "r3_volumetric_smoke on").Replace("r2_soft_particles off", "r2_soft_particles on")
+                .Replace("r2_smaa off", "r2_smaa medium") + "r2_steep_parallax on\r\n";
+            string nu = Graphics.ApplyUserLtx(ltx, m);
+            if (nu != eu) return TFail("user.ltx после пресета 3: " + nu.Replace("\r", "\\r"));
+            if (nu.Contains("\n") && nu.Replace("\r\n", "").Contains("\n")) return TFail("концы строк user.ltx");
+            if (!nu.Contains("renderer renderer_r4\r\n") || !nu.Contains("ssfx_wetness_enabled on\r\n")) return TFail("renderer / ssfx тронуты");
+            List<string> prob = new List<string>();
+            string na = Graphics.ApplyAxr(axr, m, prob);
+            string ea = axr.Replace("detail_density    = 0.8", "detail_density    = 0.45").Replace("sun_quality       = st_opt_medium", "sun_quality       = st_opt_high").Replace("soft_particles    = false", "soft_particles    = true")
+                .Replace("smaa              = off", "smaa              = medium").Replace("tf_aniso          = 9", "tf_aniso          = 16");
+            if (na != ea) return TFail("axr после пресета 3: " + na.Replace("\r", "\\r"));
+            if (prob.Count != 4 || !prob.Contains("Детализация объектов") || !prob.Contains("Рельеф поверхностей")) return TFail("строки без пункта в меню: " + string.Join(",", prob.ToArray()));
+            if (Graphics.Describe(m).Count != 8) return TFail("Describe: " + Graphics.Describe(m).Count);
+            // a personal row does not break the preset name, one more own change does
+            Graphics.Step(rf, 1);
+            if (Graphics.CurrentPreset(m) != 2 || rf.Cur != "100") return TFail("личная строка и пресет: " + rf.Cur);
+            Graphics.Step(rd, 1);
+            if (Graphics.CurrentPreset(m) != -1 || rd.Cur != "0.4") return TFail("свои настройки после шага: " + rd.Cur + "/" + Graphics.CurrentPreset(m));
+            Graphics.Reset(m);
+            if (Graphics.ChangedCount(m) != 0 || Graphics.CurrentPreset(m) != -1) return TFail("сброс");
+            Graphics.ApplyPreset(m, 0);
+            if (Graphics.CurrentPreset(m) != 0) return TFail("пресет 1");
+            Graphics.MarkSaved(m);
+            if (Graphics.ChangedCount(m) != 0) return TFail("MarkSaved");
+
+            // screen mode: 1 / 2 / 3 in the menu, text in user.ltx; check = true / false
+            m = Graphics.Build(gi);
+            rs = GR(m, "rs_screenmode");
+            rs.Cur = "windowed";
+            if (Graphics.ApplyUserLtx(ltx, m) != ltx + "rs_screenmode windowed\r\n" || Graphics.ApplyAxr(axr, m, null) != axr.Replace("screen_mode          = 2", "screen_mode          = 3").Replace("tf_aniso          = 9", "tf_aniso          = 16")) return TFail("режим экрана");
+            // no screen_mode entry: windowed inserts it alphabetically with the same spacing, borderless (the menu default) adds nothing
+            string axr2 = axr.Replace("        video/basic/screen_mode          = 2\r\n", "");
+            string ins = Graphics.ApplyAxr(axr2, m, null);
+            m = Graphics.Build(new GfxInput { UserLtx = ltx, AxrText = axr2, Script = script, Hw = gi.Hw, Modes = gi.Modes });
+            GR(m, "rs_screenmode").Cur = "windowed";
+            string ins3 = Graphics.ApplyAxr(axr2, m, null);
+            if (ins3 != axr2.Replace("tf_aniso          = 9", "tf_aniso          = 16") + "        video/basic/screen_mode          = 3\r\n") return TFail("screen_mode: вставка: " + ins3.Replace("\r", "\r"));
+            GR(m, "rs_screenmode").Cur = "borderless";
+            if (Graphics.ApplyAxr(axr2, m, null) != axr2.Replace("tf_aniso          = 9", "tf_aniso          = 16")) return TFail("screen_mode: borderless не должен добавляться");
+            if (ins.Contains("screen_mode")) return TFail("screen_mode: вставка без выбора");
+            // an unchanged row whose menu value differs is fixed on save; MarkSaved remembers it
+            m = Graphics.Build(gi);
+            if (Graphics.ApplyAxr(axr, m, null) != axr.Replace("tf_aniso          = 9", "tf_aniso          = 16")) return TFail("axr: расхождение без изменения строки");
+            Graphics.MarkSaved(m);
+            if (Graphics.AxrAsUser(GR(m, "r__tf_aniso")) != "16" || Graphics.ApplyAxr(axr.Replace("tf_aniso          = 9", "tf_aniso          = 16"), m, null) != axr.Replace("tf_aniso          = 9", "tf_aniso          = 16")) return TFail("axr: после сохранения");
+
+            // a missing axr file / a missing option: user.ltx only, no exception
+            m = Graphics.Build(gi);
+            Graphics.ApplyPreset(m, 3);
+            string ux = Graphics.ApplyUserLtx("", m);
+            if (!ux.Contains("r__detail_density 0.3\r\n") || Graphics.ApplyAxr("", m, null) != "") return TFail("пустые файлы");
+            GfxInput gn = new GfxInput();
+            gn.UserLtx = ltx; gn.Hw = gi.Hw;
+            GfxModel mn = Graphics.Build(gn);
+            Graphics.ApplyPreset(mn, 3);
+            if (GR(mn, "r__detail_density").InAxr || Graphics.ApplyUserLtx(ltx, mn) == ltx || Graphics.ApplyAxr("[options]\r\n", mn, null) != "[options]\r\n") return TFail("без меню и axr");
+            // a file without a trailing line break: the new line still gets its own
+            string lt2 = Graphics.ApplyUserLtx("fov 95.", m);
+            if (!lt2.StartsWith("fov 95.\r\nrs_vis_distance 1.3\r\n") || lt2.EndsWith("\r\n") || lt2.Contains("\r\n\r\n")) return TFail("файл без перевода строки в конце: " + lt2.Replace("\r", "\r"));
+
+            // grass density: shown in percent, inverted, and back
+            for (int p = 0; p <= 100; p++) if (Graphics.DensityPct(Graphics.DensityRaw(p)) != p) return TFail("густота травы: " + p + "%");
+            if (Graphics.DensityRaw(100) != 0.04 || Graphics.DensityRaw(0) != 1.0 || Graphics.DensityPct(1.0) != 0 || Graphics.DensityPct(0.04) != 100 || Graphics.DensityPct(0.8) != 21) return TFail("густота травы: границы");
+
+            // recommendation: below 4 GB or 12 GB RAM = weak; < 6 medium; < 10 high; else ultra
+            if (Graphics.Recommend(3.9, 32) != 0 || Graphics.Recommend(4, 32) != 1 || Graphics.Recommend(5.9, 16) != 1 || Graphics.Recommend(6, 16) != 2 || Graphics.Recommend(9.9, 16) != 2
+                || Graphics.Recommend(10, 16) != 3 || Graphics.Recommend(12, 8) != 0 || Graphics.Recommend(12, 11) != 0 || Graphics.Recommend(12, 12) != 3 || Graphics.Recommend(5.98, 16) != 2) return TFail("рекомендация: границы");
+            GfxInput gu = new GfxInput();
+            GfxModel mu = Graphics.Build(gu);
+            if (mu.Reco != 1 || mu.HwKnown || !Graphics.HwLine1(mu.Hw).Contains("не удалось определить")) return TFail("железо не определилось");
+            if (!Graphics.HwLine1(m.Hw).Contains("Test GPU (12 ГБ)") || !Graphics.HwLine1(m.Hw).Contains("2560x1440 180 Гц")) return TFail("строка железа: " + Graphics.HwLine1(m.Hw));
+
+            // the build sync keeps the receiver's own video / sound / controls and MCM keys; the host's gameplay and other MCM values win
+            string host = "[mcm]\r\n        a/b_key                          = 10\r\n        a/other                          = 1\r\n\r\n[options]\r\n        gameplay/x                       = host\r\n        video/advanced/detail_density    = 0.3\r\n"
+                + "        sound/general/master_volume      = 1\r\n        control/general/mouse_sens       = 0.1\r\n        mod/foo                          = hostval\r\n";
+            string own = "[mcm]\r\n        a/b_key                          = 77\r\n        a/other                          = 5\r\n\r\n[options]\r\n        gameplay/x                       = own\r\n        video/advanced/detail_density    = 0.8\r\n"
+                + "        sound/general/master_volume      = 0.5\r\n        control/general/mouse_sens       = 0.06\r\n        video/basic/own_extra            = 1\r\n";
+            string mg = Coop.MergeMcm(host, Coop.HostMcmOwn(own, false));
+            Dictionary<string, string> mm = new Dictionary<string, string>(), mo = new Dictionary<string, string>();
+            foreach (string[] e in Keys.ParseMcm(mg)) mm[e[0]] = e[1];
+            foreach (string[] e in Keys.ParseSection(mg, "options")) mo[e[0]] = e[1];
+            if (mm["a/b_key"] != "77" || mm["a/other"] != "1") return TFail("слияние MCM: " + mm["a/b_key"] + "/" + mm["a/other"]);
+            if (mo["gameplay/x"] != "host" || mo["mod/foo"] != "hostval" || mo["video/advanced/detail_density"] != "0.8" || mo["sound/general/master_volume"] != "0.5" || mo["control/general/mouse_sens"] != "0.06" || mo["video/basic/own_extra"] != "1")
+                return TFail("слияние [options]");
+            Dictionary<string, string> mk = new Dictionary<string, string>();
+            foreach (string[] e in Keys.ParseMcm(Coop.MergeMcm(host, Coop.HostMcmOwn(own, true)))) mk[e[0]] = e[1];
+            if (mk["a/b_key"] != "10" || Coop.HostMcmOwn(null, false) != "" || !Coop.HostMcmOwn(own, true).StartsWith("[options]")) return TFail("слияние: клавиши хоста / нет файла");
+            return "OK";
+        }
+
         Action<string> selfEmit;   // draws a frame of the current screen into frames_install.txt
 
         string RunSelfTests(Action<string> emit)
@@ -494,7 +636,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys;
+            string gitBase, keys, gfx;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -503,10 +645,11 @@ namespace GammaCoop
                 try { guard = TestGuard(tmp); } catch (Exception e) { guard = new string[] { TFail("исключение " + e), "", "", "", "" }; }
                 try { gitBase = TestBase(tmp); } catch (Exception e) { gitBase = TFail("исключение " + e); }
                 try { keys = TestKeys(tmp); } catch (Exception e) { keys = TFail("исключение " + e); }
+                try { gfx = TestGraphics(); } catch (Exception e) { gfx = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\"}";
         }
     }
 }

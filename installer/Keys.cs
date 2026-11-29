@@ -314,14 +314,16 @@ namespace GammaCoop
         }
 
         // entries of the [mcm] section: {path, value} in file order
-        public static List<string[]> ParseMcm(string text)
+        public static List<string[]> ParseMcm(string text) { return ParseSection(text, "mcm"); }
+
+        public static List<string[]> ParseSection(string text, string section)
         {
             List<string[]> r = new List<string[]>();
             bool inMcm = false;
             foreach (string l in Coop.SplitLines(text))
             {
                 string s = Coop.SectionOf(l);
-                if (s != null) { inMcm = string.Equals(s, "mcm", StringComparison.OrdinalIgnoreCase); continue; }
+                if (s != null) { inMcm = string.Equals(s, section, StringComparison.OrdinalIgnoreCase); continue; }
                 if (!inMcm) continue;
                 string k = Coop.KeyOf(l);
                 if (k == null) continue;
@@ -691,13 +693,15 @@ namespace GammaCoop
         }
 
         // the value after "=" of one entry of the [mcm] section; the spacing around it stays
-        static bool SetMcmValue(List<string> lines, string path, string val)
+        static bool SetMcmValue(List<string> lines, string path, string val) { return SetIniValue(lines, "mcm", path, val); }
+
+        internal static bool SetIniValue(List<string> lines, string section, string path, string val)
         {
             bool inMcm = false;
             for (int i = 0; i < lines.Count; i++)
             {
                 string s = Coop.SectionOf(lines[i]);
-                if (s != null) { inMcm = string.Equals(s, "mcm", StringComparison.OrdinalIgnoreCase); continue; }
+                if (s != null) { inMcm = string.Equals(s, section, StringComparison.OrdinalIgnoreCase); continue; }
                 if (!inMcm) continue;
                 string k = Coop.KeyOf(lines[i]);
                 if (k == null || !string.Equals(k, path, StringComparison.OrdinalIgnoreCase)) continue;

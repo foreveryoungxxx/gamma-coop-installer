@@ -721,7 +721,7 @@ namespace GammaCoop
         static void ApplyHostMcm(ZipArchive z, PackPlan plan, string anomaly, string gamma, string root, string backupDir, string modlistFile, string preText, bool takeKeys, Action<string> log, bool coop = false)
         {
             string host = EntryText(z, plan, HostMcmEntry);
-            string own = (!takeKeys && preText != null) ? ExtractMcmKeys(preText) : "";
+            string own = HostMcmOwn(preText, takeKeys);
             string text = own.Length > 0 ? MergeMcm(host, own) : host;
             if (coop)
             {
@@ -784,6 +784,34 @@ namespace GammaCoop
         {
             if (key == null) return false;
             return string.Equals(section, "global_keybinds", StringComparison.OrdinalIgnoreCase) || key.EndsWith("_key", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // what the receiver keeps of own settings when the host's MCM file replaces theirs: own MCM keys (unless the host's keys are taken) and own graphics / sound / controls of the menu
+        internal static string HostMcmOwn(string preText, bool takeKeys)
+        {
+            if (preText == null) return "";
+            string keys = takeKeys ? "" : ExtractMcmKeys(preText), opt = ExtractOwnOptions(preText);
+            return keys.Length > 0 && opt.Length > 0 ? keys + "\n" + opt : keys + opt;
+        }
+
+        static readonly string[] OwnOptionPrefixes = { "video/", "sound/", "control/" };
+
+        // the [options] entries of the game menu that are the player's own taste (video/, sound/, control/); gameplay/ and the rest stay the host's
+        public static string ExtractOwnOptions(string text)
+        {
+            List<string> r = new List<string>();
+            string sec = "";
+            foreach (string l in SplitLines(text))
+            {
+                string s = SectionOf(l);
+                if (s != null) { sec = s; continue; }
+                if (!string.Equals(sec, "options", StringComparison.OrdinalIgnoreCase)) continue;
+                string k = KeyOf(l);
+                if (k == null) continue;
+                foreach (string p in OwnOptionPrefixes)
+                    if (k.StartsWith(p, StringComparison.OrdinalIgnoreCase)) { if (r.Count == 0) r.Add("[options]"); r.Add(l.Trim()); break; }
+            }
+            return string.Join("\n", r.ToArray());
         }
 
         // only the key entries of axr_options.ltx, with their [section] headers

@@ -176,6 +176,7 @@ namespace GammaCoop
                 case ConsoleKey.H: StartRepairHelper(); break;
                 case ConsoleKey.G: StartBaseHelper(); break;
                 case ConsoleKey.K: StartKeys(); break;
+                case ConsoleKey.V: StartGfx(); break;
                 case ConsoleKey.R: if (pendRoot != null) ShowPending(pendRoot); break;
                 case ConsoleKey.Enter: HubEnter(hubSel); break;
                 case ConsoleKey.Q:
@@ -258,7 +259,7 @@ namespace GammaCoop
             string keys;
             if (job != null) { DrawJob(t); keys = "[Esc] Отмена"; }
             else if (pg != null) { DrawPage(pg); keys = pg.Keys; }
-            else { DrawMenu(); keys = "[↑↓] Выбрать  [Enter] Открыть  [1-5] Сразу  [H] Починка модов  [G] База  [K] Клавиши  [Esc/Q] Выход"; }
+            else { DrawMenu(); keys = "[↑↓] Выбор [Enter] Открыть [1-5] Сразу [H] Починка [G] База [K] Клавиши [V] Графика [Esc/Q] Выход"; }
             if (hEdit) keys = "[Enter] Дальше   [Ctrl+V] Заменить путь   [Esc] Отмена";
             if (msg != null && now < msgUntil && !hEdit) PutC(34, msg, msgColor);
             else Markup((W - keys.Length) / 2, 34, keys, CMuted);
@@ -1452,6 +1453,186 @@ namespace GammaCoop
             else if (kM.HostFrom.Length > 0) Put(5, 32, Trunc("Клавиши хоста: " + kM.HostFrom, 90), CDim);
         }
 
+        // ------------------------------------------------------------ [V] Графика
+        GfxModel xM;
+        int xSel, xScroll;
+        int xMode;                     // 0 list, 1 "leave without saving?"
+        string xNote = "";
+
+        void StartGfx()
+        {
+            PickRoot(null, delegate (string r)
+            {
+                hRoot = r;
+                RunJob("Читаю настройки графики и смотрю железо (файлы игры только читаются)…", delegate (Job j)
+                {
+                    if (simulate) { SimWork(j, "читаю user.ltx и меню настроек", 300); return Graphics.Demo(); }
+                    string gamma = Path.Combine(r, "GAMMA");
+                    string ml = Path.Combine(gamma, @"profiles\" + Coop.ActiveProfile(gamma) + @"\modlist.txt");
+                    j.Label = "читаю настройки и смотрю железо…";
+                    return Graphics.Load(r, ml);
+                }, delegate (Job j)
+                {
+                    if (j.Err != null) { ErrorPage("Не получилось прочитать настройки графики", j.Err); return; }
+                    ShowGfx((GfxModel)j.Res);
+                });
+            });
+        }
+
+        void ShowGfx(GfxModel m)
+        {
+            xM = m; xMode = 0; xNote = ""; xSel = 0; xScroll = 0;
+            Page p = NewPage("ГРАФИКА");
+            p.OnKey = GfxKey; p.Draw = DrawGfx;
+            pg = p;
+        }
+
+        bool GfxKey(ConsoleKeyInfo k)
+        {
+            if (xMode == 1)
+            {
+                if (k.Key == ConsoleKey.S) { GfxSave(); return true; }
+                if (k.Key == ConsoleKey.Escape) { HubHome(); return true; }
+                xMode = 0;
+            }
+            xNote = "";
+            GfxRow r = xM.Rows[xSel];
+            switch (k.Key)
+            {
+                case ConsoleKey.UpArrow: if (xSel > 0) xSel--; break;
+                case ConsoleKey.DownArrow: if (xSel < xM.Rows.Count - 1) xSel++; break;
+                case ConsoleKey.PageUp: xSel = Math.Max(0, xSel - 5); break;
+                case ConsoleKey.PageDown: xSel = Math.Min(xM.Rows.Count - 1, xSel + 5); break;
+                case ConsoleKey.Home: xSel = 0; break;
+                case ConsoleKey.End: xSel = xM.Rows.Count - 1; break;
+                case ConsoleKey.LeftArrow: Graphics.Step(r, -1); break;
+                case ConsoleKey.RightArrow: Graphics.Step(r, 1); break;
+                case ConsoleKey.D1: case ConsoleKey.NumPad1: GfxPreset(0); break;
+                case ConsoleKey.D2: case ConsoleKey.NumPad2: GfxPreset(1); break;
+                case ConsoleKey.D3: case ConsoleKey.NumPad3: GfxPreset(2); break;
+                case ConsoleKey.D4: case ConsoleKey.NumPad4: GfxPreset(3); break;
+                case ConsoleKey.A: GfxPreset(xM.Reco); break;
+                case ConsoleKey.R: Graphics.Reset(xM); xNote = "Вернул значения из файлов"; break;
+                case ConsoleKey.S: GfxSave(); break;
+                case ConsoleKey.Escape:
+                    if (Graphics.ChangedCount(xM) > 0) xMode = 1; else HubHome();
+                    break;
+            }
+            return true;
+        }
+
+        void GfxPreset(int p)
+        {
+            Graphics.ApplyPreset(xM, p);
+            xNote = "Пресет «" + Graphics.PresetNames[p] + "»: личные строки не тронуты, в файлы ничего не записано до [S]";
+        }
+
+        void GfxSave()
+        {
+            if (Graphics.ChangedCount(xM) == 0) { xNote = "Менять нечего — ничего не изменено"; xMode = 0; return; }
+            Page before = pg;
+            WhenClosed(delegate () { GfxWrite(); });
+            if (pg != before && pg != null && pg.Title == "ЗАКРОЙ ИГРУ") pg.OnEsc = delegate () { pg = before; xMode = 0; };
+        }
+
+        void GfxWrite()
+        {
+            List<string> done = Graphics.Describe(xM);
+            string backup = "(в симуляции ничего не пишется)";
+            List<string> prob = new List<string>(), written = new List<string>();
+            try
+            {
+                if (!simulate)
+                {
+                    backup = Path.Combine(hRoot, @"GAMMA Coop\graphics_backup\" + DateTime.Now.ToString("yyyyMMdd-HHmmss", Inv));
+                    Directory.CreateDirectory(backup);
+                    bool hasU = File.Exists(xM.UserPath), hasM = xM.AxrPath.Length > 0 && File.Exists(xM.AxrPath);
+                    if (hasU) File.Copy(xM.UserPath, Path.Combine(backup, "user.ltx"));
+                    if (hasM) File.Copy(xM.AxrPath, Path.Combine(backup, "axr_options.ltx"));
+                    string oldU = hasU ? Keys.ReadLatin(xM.UserPath) : "";
+                    string newU = Graphics.ApplyUserLtx(oldU, xM);
+                    string oldM = hasM ? Keys.ReadLatin(xM.AxrPath) : "";
+                    string newM = hasM ? Graphics.ApplyAxr(oldM, xM, prob) : oldM;
+                    // both new texts go to .tmp files first; the game files are replaced only when both are ready
+                    List<string[]> jobs = new List<string[]>();   // {target, tmp}
+                    try
+                    {
+                        if (newU != oldU) { Directory.CreateDirectory(Path.GetDirectoryName(xM.UserPath)); jobs.Add(new string[] { xM.UserPath, xM.UserPath + ".gc-tmp" }); File.WriteAllBytes(xM.UserPath + ".gc-tmp", Coop.Latin.GetBytes(newU)); }
+                        if (newM != oldM) { jobs.Add(new string[] { xM.AxrPath, xM.AxrPath + ".gc-tmp" }); File.WriteAllBytes(xM.AxrPath + ".gc-tmp", Coop.Latin.GetBytes(newM)); }
+                        foreach (string[] jb in jobs)
+                        {
+                            if (File.Exists(jb[0])) File.Replace(jb[1], jb[0], null); else File.Move(jb[1], jb[0]);
+                            written.Add(Path.GetFileName(jb[0]));
+                        }
+                    }
+                    finally { foreach (string[] jb in jobs) { try { if (File.Exists(jb[1])) File.Delete(jb[1]); } catch (Exception) { } } }
+                }
+                Graphics.MarkSaved(xM);
+            }
+            catch (Exception e)
+            {
+                Log("Графика не сохранена: " + e);
+                string was = written.Count == 0 ? "Файлы игры не тронуты." : "Успел записать: " + string.Join(", ", written.ToArray()) + ". Остальное не записано.";
+                string bk0 = backup.StartsWith("(") ? "" : " Прежние файлы лежат в: " + backup;
+                InfoPage("НЕ ПОЛУЧИЛОСЬ СОХРАНИТЬ ГРАФИКУ", CBad, e.Message, "", was + bk0, "", "Закрой игру и MO2 и попробуй ещё раз.");
+                return;
+            }
+            Log("Графика сохранена: " + done.Count + " изменений, копия " + backup);
+            Page p = NewPage("ГРАФИКА СОХРАНЕНА");
+            L(p, "✓ Сохранено изменений: " + done.Count, COk);
+            for (int i = 0; i < done.Count && i < 3; i++) L(p, "  " + done[i], CText);
+            if (done.Count > 3) L(p, "  …и ещё " + (done.Count - 3), CMuted);
+            if (prob.Count > 0) L(p, "Только в user.ltx (в меню игры этих пунктов нет): " + string.Join(", ", prob.ToArray()), CMuted);
+            L(p, "Игра подхватит настройки при следующем запуске.", CText);
+            L(p, "Прежние файлы лежат здесь:", CMuted);
+            LW(p, backup, Tone[7]);
+            p.Keys = "[Enter] В меню   [O] Открыть папку с копией";
+            p.OnEnter = delegate (int i) { HubHome(); };
+            string bk = backup;
+            p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(bk); };
+            pg = p;
+        }
+
+        void DrawGfx(Page p)
+        {
+            GfxModel m = xM;
+            int changed = Graphics.ChangedCount(m);
+            p.Keys = "[↑↓←→] Менять  [1-4] Пресет  [A] Реком.  [R] Сброс  [S] Сохранить  [Esc] Назад" + (changed > 0 ? "  · изменено: " + changed : "");
+            Put(5, 23, Trunc(Graphics.HwLine1(m.Hw), 90), CMuted);
+            Put(5, 24, Trunc(Graphics.HwLine2(m.Hw), 90), CMuted);
+            int cp = Graphics.CurrentPreset(m);
+            string now = "Сейчас: " + (cp >= 0 ? Graphics.PresetNames[cp] : "свои настройки");
+            Put(5, 25, now, cp >= 0 ? COk : CText);
+            string rec = (m.HwKnown ? "Рекомендуем: " : "Железо не определилось, рекомендуем: ") + Graphics.PresetNames[m.Reco] + " — [A] поставить";
+            Put(5 + now.Length + 4, 25, Trunc(rec, 90 - now.Length - 4), Tone[7]);
+            const int win = 5;
+            int n = m.Rows.Count;
+            if (xSel < xScroll) xScroll = xSel;
+            if (xSel >= xScroll + win) xScroll = xSel - win + 1;
+            for (int i = xScroll; i < xScroll + win && i < n; i++)
+            {
+                GfxRow r = m.Rows[i];
+                int y = 26 + (i - xScroll);
+                bool sel = i == xSel;
+                Put(5, y, sel ? "▸" : " ", Tone[5]);
+                Put(7, y, Trunc(r.Name, 33), sel ? Tone[7] : CText);
+                Put(41, y, Trunc(r.Label(r.Cur) + (r.Changed ? " *" : ""), 26), r.Changed ? COk : (sel ? Tone[7] : CText));
+                Put(70, y, "нагрузка: " + r.Load, r.Load == "высокая" ? CWarn : CDim);
+            }
+            if (xScroll > 0) Put(93, 26, "▲", CMuted);
+            if (xScroll + win < n) Put(93, 26 + win - 1, "▼", CMuted);
+            GfxRow s = m.Rows[xSel];
+            string d = s.Cmd + (s.Preset ? "" : " · личная настройка, пресеты её не меняют");
+            if (s.Cmd == "r__detail_density") d += " · в файле: меньше число — больше травы";
+            if (!s.Changed && s.InAxr && !Graphics.SameVal(s, Graphics.AxrAsUser(s), s.Cur)) d += " · в меню игры сейчас: " + s.Label(Graphics.AxrAsUser(s));
+            Put(5, 31, Trunc(d, 90), CMuted);
+            string nn = Graphics.NonNativeNote(m);
+            if (xMode == 1) Put(5, 32, "Есть несохранённые изменения: S — сохранить, Esc — выйти без сохранения", CWarn);
+            else if (xNote.Length > 0) Put(5, 32, Trunc(xNote, 90), CWarn);
+            else if (nn.Length > 0) Put(5, 32, Trunc(nn, 90), CWarn);
+            else Put(5, 32, "Пока не нажмёшь [S], в файлы игры ничего не пишется", CDim);
+        }
+
         // ------------------------------------------------------------ repair file from the host ([2] / [4])
         // before the usual flow: is there a GAMMA_Coop_repair_*.zip that was not applied yet? cont() goes on with the usual flow
         void OfferRepairFile(string r, Action cont)
@@ -1703,6 +1884,17 @@ namespace GammaCoop
             keysOk += "/" + (pg == null).ToString();
             screen = 3; pg = null;
 
+            // [V] the graphics screen: open, preset 3, save, back to the menu
+            HubKey(Key(ConsoleKey.V, 'v')); em("hub: [V] graphics");
+            string gfxOk = (pg != null && pg.Title == "ГРАФИКА" && xM.Rows.Count == 22).ToString();
+            HubKey(Key(ConsoleKey.D3, '3')); em("hub: [V] graphics, preset 3");
+            gfxOk += "/" + (Graphics.CurrentPreset(xM) == 2 && Graphics.ChangedCount(xM) > 0).ToString();
+            HubKey(Key(ConsoleKey.S, 's')); em("hub: [V] graphics saved");
+            gfxOk += "/" + (pg != null && pg.Title == "ГРАФИКА СОХРАНЕНА" && Graphics.ChangedCount(xM) == 0).ToString();
+            HubKey(enter);
+            gfxOk += "/" + (pg == null).ToString();
+            screen = 3; pg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -1718,7 +1910,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }
