@@ -236,6 +236,51 @@ namespace GammaCoop
             return "G.A.M.M.A";
         }
 
+        // renames an MO2 profile folder; MO2's selected profile and the launcher's play profile follow it.
+        // null = done, else the reason (nothing changed)
+        public static string RenameProfile(string root, string oldName, string newName, Action<string> log)
+        {
+            string gamma = System.IO.Path.Combine(root, "GAMMA");
+            newName = (newName ?? "").Trim();
+            if (newName.Length == 0) return "имя пустое";
+            if (newName == oldName) return "имя не изменилось";
+            foreach (char c in newName) if (c < 0x20 || c > 0x7E) return "в имени можно только латиницу, цифры, пробел и знаки . - _ ( )";
+            if (!ValidName(newName) || newName.EndsWith(".")) return "в имени нельзя \\ / : * ? \" < > | и точку в конце";
+            System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName("ModOrganizer");
+            bool mo = ps.Length > 0;
+            foreach (System.Diagnostics.Process p in ps) p.Dispose();
+            if (mo) return "закрой Mod Organizer — пока он открыт, профиль переименовать нельзя";
+            string src = System.IO.Path.Combine(gamma, @"profiles\" + oldName);
+            string dst = System.IO.Path.Combine(gamma, @"profiles\" + newName);
+            if (!Directory.Exists(src)) return "профиль «" + oldName + "» не найден";
+            bool caseOnly = string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase);
+            if (!caseOnly && Directory.Exists(dst)) return "профиль «" + newName + "» уже есть";
+            Safety.GuardWrite(root, src, false);
+            Safety.GuardWrite(root, dst, false);
+            bool wasActive = string.Equals(ActiveProfile(gamma), oldName, StringComparison.OrdinalIgnoreCase);
+            if (caseOnly)
+            {
+                string tmp = src + ".rename-" + DateTime.Now.ToString("HHmmss", CultureInfo.InvariantCulture);
+                Directory.Move(src, tmp);
+                Directory.Move(tmp, dst);
+            }
+            else Directory.Move(src, dst);
+            log("Профиль MO2 переименован: «" + oldName + "» → «" + newName + "»");
+            if (wasActive)
+            {
+                string backup = System.IO.Path.Combine(root, @"GAMMA Coop\profile_backup\" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+                SelectProfile(gamma, root, backup, newName, log);
+            }
+            try
+            {
+                string pf = PlayProfileFile(root);
+                if (File.Exists(pf) && string.Equals(File.ReadAllText(pf).Trim(), oldName, StringComparison.OrdinalIgnoreCase))
+                    File.WriteAllText(pf, newName, new UTF8Encoding(false));
+            }
+            catch (Exception e) { log("play_profile.txt не обновлён: " + e.Message); }
+            return null;
+        }
+
         // MO2 profiles that have a mod list (folder names in GAMMA\profiles), sorted
         public static List<string> Profiles(string gamma)
         {

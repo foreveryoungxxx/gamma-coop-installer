@@ -740,7 +740,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys, gfx, crash;
+            string gitBase, keys, gfx, crash, prof;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -751,10 +751,35 @@ namespace GammaCoop
                 try { keys = TestKeys(tmp); } catch (Exception e) { keys = TFail("исключение " + e); }
                 try { gfx = TestGraphics(); } catch (Exception e) { gfx = TFail("исключение " + e); }
                 try { crash = TestCrashLogs(tmp); } catch (Exception e) { crash = TFail("исключение " + e); }
+                try { prof = TestProfileRename(tmp); } catch (Exception e) { prof = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\"}";
+        }
+
+        // renaming an MO2 profile: folder moves, ModOrganizer.ini and play_profile.txt follow, bad names change nothing
+        string TestProfileRename(string tmp)
+        {
+            string d = Path.Combine(tmp, "prof");
+            MakeTree(d);
+            WF(d, @"GAMMA\profiles\Other\modlist.txt", "+ModA\r\n");
+            WF(d, @"GAMMA Coop\play_profile.txt", "G.A.M.M.A");
+            Action<string> nolog = delegate (string s) { };
+            string g = Path.Combine(d, "GAMMA");
+            if (Coop.Profiles(g).Count != 2) return TFail("профилей не 2");
+            if (Coop.RenameProfile(d, "G.A.M.M.A", "Other", nolog) == null) return TFail("переименовал в занятое имя");
+            if (Coop.RenameProfile(d, "G.A.M.M.A", "Кооп", nolog) == null) return TFail("принял кириллицу");
+            if (Coop.RenameProfile(d, "G.A.M.M.A", "a|b", nolog) == null) return TFail("принял |");
+            if (!Directory.Exists(Path.Combine(g, @"profiles\G.A.M.M.A"))) return TFail("после отказа профиль пропал");
+            string err = Coop.RenameProfile(d, "G.A.M.M.A", "My Coop 1", nolog);
+            if (err != null) return TFail("не переименовал: " + err);
+            if (!File.Exists(Path.Combine(g, @"profiles\My Coop 1\modlist.txt")) || Directory.Exists(Path.Combine(g, @"profiles\G.A.M.M.A"))) return TFail("папка не переехала");
+            if (Coop.ActiveProfile(g) != "My Coop 1") return TFail("ModOrganizer.ini не обновлён");
+            if (File.ReadAllText(Coop.PlayProfileFile(d)).Trim() != "My Coop 1") return TFail("play_profile.txt не обновлён");
+            err = Coop.RenameProfile(d, "Other", "OTHER", nolog);
+            if (err != null || !Directory.Exists(Path.Combine(g, @"profiles\OTHER")) || Coop.ActiveProfile(g) != "My Coop 1") return TFail("смена регистра: " + err);
+            return "OK";
         }
     }
 }
