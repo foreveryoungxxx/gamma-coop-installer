@@ -596,7 +596,7 @@ namespace GammaCoop
                 {
                     if (simulate) { SimWork(j, "сжимаю файлы: 1200 / 1743", 1500); return new object[] { SimPack(), 1743 }; }
                     string res = Coop.Build(r, outZip, Log, Path.Combine(appDir, "passport"),
-                        delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; }, profile);
+                        delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; }, profile, appDir);
                     PackInfo pk = Coop.Probe(outZip);
                     if (pk == null) throw new Exception("собранный файл не открывается: " + outZip);
                     SyncCheck.SetLastSaved(r, outZip);

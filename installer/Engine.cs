@@ -557,6 +557,7 @@ namespace GammaCoop
                     if (!Repair && PgIs("vc")) SkipStage("vc", 8);
                     else if (!RunStage("vc", StageVc)) return;
                 }
+                if (Load && RepairZip == null) AppUpdate();
                 if (!Repair && PgIs("shortcut")) SkipStage("shortcut", 9);
                 else if (RepairZip != null) SetSt(9, "skip");
                 else if (!RunStage("shortcut", StageShortcut)) return;
@@ -1086,29 +1087,15 @@ namespace GammaCoop
                 if (!File.Exists(syncSrc)) { Fail(@"Нет файла installer\launcher\SyncCheck.cs — ярлык не собрать."); return false; }
                 if (!File.Exists(src)) { Fail(@"Нет файла installer\launcher\Launcher.cs — ярлык не собрать."); return false; }
                 if (!File.Exists(guide)) { Fail(@"Нет файла installer\guide\guide.html — инструкцию не положить."); return false; }
-                string csc = Path.Combine(Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows", @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
                 string exeOut = Path.Combine(root, "GAMMA Coop.exe");
-                string args = "/nologo /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /out:" + Q(exeOut);
-                string ico = Path.Combine(appDir, @"launcher\icon.ico");
-                if (File.Exists(ico)) args += " /win32icon:" + Q(ico);
-                args += " " + Q(src) + " " + Q(crashSrc) + " " + Q(syncSrc);
-                ProcessStartInfo psi = new ProcessStartInfo(csc, args);
-                psi.UseShellExecute = false; psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-                log("Сборка лаунчера: csc " + args);
-                string outp; int code;
-                using (Process p = Process.Start(psi))
+                string outp;
+                if (!Coop.CompileLauncher(appDir, exeOut, log, out outp))
                 {
-                    string er = null;
-                    Thread t = new Thread(delegate () { er = p.StandardError.ReadToEnd(); });
-                    t.Start();
-                    outp = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(); t.Join();
-                    outp += er;
-                    code = p.ExitCode;
+                    // loading a build: the exe is already there (maybe still running) — keep it, the app update step handles it
+                    if (Load && File.Exists(exeOut)) log("Лаунчер не пересобран, оставлен прежний: " + FirstLine(outp));
+                    else { Fail("Не собрался лаунчер (csc): " + FirstLine(outp)); return false; }
                 }
-                log("csc: код " + code + "\n" + outp);
-                if (code != 0) { Fail("Не собрался лаунчер (csc, код " + code + "): " + FirstLine(outp)); return false; }
+                else Coop.WriteLauncherStamp(root, appDir);
 
                 string guideName = "GAMMA Coop — как играть.html";
                 File.Copy(guide, Path.Combine(root, guideName), true);
@@ -1128,6 +1115,20 @@ namespace GammaCoop
             catch (Exception e) { log("Ярлык: " + e); Fail("Не удалось сделать ярлык и инструкцию: " + e.Message); return false; }
             SetSt(9, "done");
             return abort == null;
+        }
+
+        // the build file carries the host's app: bring the friend's copy (root\GAMMA Coop\app) and GAMMA Coop.exe to the same version. Never fatal.
+        void AppUpdate()
+        {
+            try
+            {
+                string zip = PackPath ?? (applied != null ? applied.Path : null);
+                if (zip == null) return;
+                int r = Coop.UpdateApp(zip, appDir, root, Path.Combine(root, "GAMMA Coop.exe"), 10, log);
+                if (r == 1) lock (L) { Note = "Лаунчер обновлён до версии сборки хоста."; }
+                else if (r == 2) lock (L) { Note = "Приложение обновлено, но ярлык «GAMMA Coop» ещё занят — он обновится при следующей загрузке сборки."; }
+            }
+            catch (Exception e) { log("Обновление приложения из сборки: " + e.Message); }
         }
 
         static string FirstLine(string s)

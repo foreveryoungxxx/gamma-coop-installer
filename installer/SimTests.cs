@@ -732,6 +732,89 @@ namespace GammaCoop
             return "OK";
         }
 
+        // the app inside the build: a build from appDir carries app/ + appHash; applying it updates a differing installed app (per-machine files stay),
+        // rebuilds the exe, does nothing the second time / for an old build / for the developer's copy; a locked exe keeps the old one and is retried later
+        string TestAppUpdate(string tmp)
+        {
+            Action<string> nolog = delegate (string s) { };
+            string hostApp = Path.Combine(tmp, @"ah\installer");
+            foreach (string f in Directory.GetFiles(Path.Combine(appDir, "launcher"), "*.cs")) { string d = Path.Combine(hostApp, @"launcher\" + Path.GetFileName(f)); Directory.CreateDirectory(Path.GetDirectoryName(d)); File.Copy(f, d, true); }
+            WF(hostApp, "Coop.cs", "// v2\r\nline\r\n");
+            WF(hostApp, @"passport\modlist.stock.txt", "+Stock\r\n");
+            WF(hostApp, @"passport\passport.json", "{\"repos\":{}}");
+            WF(hostApp, "last_root.txt", "HOSTROOT");
+            WF(hostApp, @"logs\x.log", "log");
+            WF(Path.Combine(tmp, "ah"), "GAMMA Coop.bat", "@echo off\r\n");
+            WF(Path.Combine(tmp, "ah"), "README.txt", "read\r\n");
+            string host = Path.Combine(tmp, "au_host");
+            MakeTree(host);
+            foreach (string b in Coop.BinFiles) WF(host, @"ANOMALY\bin\" + b, "x");
+            WF(host, @"ANOMALY\gamedata\configs\g.ltx", "[g]\r\n");
+            string zip = Path.Combine(tmp, @"au_out\with_app.zip"), zipOld = Path.Combine(tmp, @"au_out\no_app.zip");
+            Coop.Build(host, zip, nolog, Path.Combine(hostApp, "passport"), null, null, null, hostApp);
+            Coop.Build(host, zipOld, nolog, Path.Combine(hostApp, "passport"), null, null, null, null);
+            string hh = Coop.AppHash(hostApp);
+            string man;
+            using (ZipArchive z = ZipFile.OpenRead(zip))
+            {
+                if (z.GetEntry("app/installer/Coop.cs") == null || z.GetEntry("app/installer/launcher/Launcher.cs") == null || z.GetEntry("app/GAMMA Coop.bat") == null) return TFail("в сборке нет app/");
+                if (z.GetEntry("app/installer/last_root.txt") != null || z.GetEntry("app/installer/logs/x.log") != null) return TFail("в app/ попали личные файлы");
+                using (StreamReader sr = new StreamReader(z.GetEntry("manifest.json").Open())) man = sr.ReadToEnd();
+            }
+            if (!man.Contains("\"appHash\":\"" + hh + "\"")) return TFail("нет appHash в manifest.json");
+            using (ZipArchive z = ZipFile.OpenRead(zipOld)) { if (z.GetEntry("app/installer/Coop.cs") != null) return TFail("в сборке без приложения есть app/"); }
+            if (Coop.Probe(zip) == null) return TFail("сборка с app/ не открывается");
+            // line endings do not change the hash
+            string probe = Path.Combine(tmp, @"au_probe\GAMMA Coop\app\installer");
+            Coop.CopyApp(hostApp, Path.Combine(tmp, "au_probe"), nolog);
+            if (Coop.AppHash(probe) != hh) return TFail("хэш копии не совпал с хостом");
+            File.WriteAllText(Path.Combine(probe, "Coop.cs"), "// v2\nline\n", new UTF8Encoding(false));
+            if (Coop.AppHash(probe) != hh) return TFail("хэш зависит от переводов строк");
+
+            // the friend: installed app is older
+            string fr = Path.Combine(tmp, "au_friend");
+            Coop.CopyApp(hostApp, fr, nolog);
+            string fapp = Path.Combine(fr, @"GAMMA Coop\app\installer");
+            File.WriteAllText(Path.Combine(fapp, "Coop.cs"), "// v1\r\n", new UTF8Encoding(false));
+            WF(fapp, "old_file.txt", "gone");
+            WF(fapp, "last_root.txt", "MYROOT");
+            WF(fapp, @"logs\y.log", "mine");
+            string exe = Path.Combine(fr, "GAMMA Coop.exe");
+            if (Coop.AppHash(fapp) == hh) return TFail("приложение друга не отличается");
+            if (Coop.UpdateApp(zip, hostApp, fr, exe, 1, nolog) != 0) return TFail("копия разработчика обновилась");
+            if (Coop.UpdateApp(zipOld, fapp, fr, exe, 1, nolog) != 0 || File.Exists(exe)) return TFail("сборка без app/ что-то сделала");
+            if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 1) return TFail("обновление не прошло");
+            if (Coop.AppHash(fapp) != hh) return TFail("после обновления хэши разные");
+            if (File.ReadAllText(Path.Combine(fapp, "Coop.cs")) != "// v2\r\nline\r\n" || File.Exists(Path.Combine(fapp, "old_file.txt"))) return TFail("файлы не заменились / старый не убран");
+            if (File.ReadAllText(Path.Combine(fapp, "last_root.txt")) != "MYROOT" || !File.Exists(Path.Combine(fapp, @"logs\y.log"))) return TFail("личные файлы затёрты");
+            if (!File.Exists(exe) || new FileInfo(exe).Length < 10000) return TFail("exe не собрался");
+            byte[] head = new byte[2];
+            using (FileStream fs = File.OpenRead(exe)) fs.Read(head, 0, 2);
+            if (head[0] != 'M' || head[1] != 'Z' || File.Exists(exe + ".new")) return TFail("exe не exe / остался .new");
+            DateTime t0 = File.GetLastWriteTimeUtc(exe);
+            if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 0 || File.GetLastWriteTimeUtc(exe) != t0) return TFail("повторное применение что-то сделало");
+            if (Directory.GetDirectories(Path.Combine(fr, "GAMMA Coop"), "app_new_*").Length != 0) return TFail("остался временный каталог");
+
+            // exe locked: files are swapped, the old exe stays, the next apply rebuilds it
+            File.WriteAllText(Path.Combine(fapp, "Coop.cs"), "// v1\r\n", new UTF8Encoding(false));
+            byte[] before = File.ReadAllBytes(exe);
+            int lockRes;
+            using (FileStream lk = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.None))
+                lockRes = Coop.UpdateApp(zip, fapp, fr, exe, 2, nolog);
+            if (lockRes != 2 || Coop.AppHash(fapp) != hh || !SameArr(before, File.ReadAllBytes(exe)) || File.Exists(exe + ".new")) return TFail("занятый exe: " + lockRes);
+            File.Delete(exe);
+            if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 1 || !File.Exists(exe)) return TFail("повторная сборка exe не удалась");
+            if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 0) return TFail("после повторной сборки снова что-то делает");
+            return "OK";
+        }
+
+        static bool SameArr(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
         Action<string> selfEmit;   // draws a frame of the current screen into frames_install.txt
 
         string RunSelfTests(Action<string> emit)
@@ -740,7 +823,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys, gfx, crash, prof, sync;
+            string gitBase, keys, gfx, crash, prof, sync, appUpd;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -753,10 +836,11 @@ namespace GammaCoop
                 try { crash = TestCrashLogs(tmp); } catch (Exception e) { crash = TFail("исключение " + e); }
                 try { prof = TestProfileRename(tmp); } catch (Exception e) { prof = TFail("исключение " + e); }
                 try { sync = TestSyncCheck(tmp); } catch (Exception e) { sync = TFail("исключение " + e); }
+                try { appUpd = TestAppUpdate(tmp); } catch (Exception e) { appUpd = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\",\"appUpdate\":\"" + Esc(appUpd) + "\"}";
         }
 
         // a game folder + a build zip made from it (manifest.json + files.manifest) and installed.json with the same buildId

@@ -1381,15 +1381,26 @@ namespace GammaCoop
         public static int CopyApp(string appDir, string root, Action<string> log)
         {
             string appFull = System.IO.Path.GetFullPath(appDir).TrimEnd('\\');
-            string beside = System.IO.Path.GetDirectoryName(appFull);
             string target = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, @"GAMMA Coop\app")).TrimEnd('\\');
             if (appFull.StartsWith(target + "\\", StringComparison.OrdinalIgnoreCase)) { log("Установщик уже запущен из папки app — копировать не нужно"); return 0; }
             int n = 0;
+            foreach (string[] f in AppFiles(appDir)) { CopyOne(f[0], System.IO.Path.Combine(target, f[1]), root); n++; }
+            log("Установщик скопирован в " + target + ": файлов " + n);
+            return n;
+        }
+
+        // the app's files: {full path, path inside the app folder}: the .bat files + README.txt beside installer\, and installer\* itself.
+        // Left out: logs, last_root.txt, load_request.txt, *.zip / *.tmp / *.log (per-machine or temporary)
+        public static List<string[]> AppFiles(string appDir)
+        {
+            List<string[]> r = new List<string[]>();
+            string appFull = System.IO.Path.GetFullPath(appDir).TrimEnd('\\');
+            string beside = System.IO.Path.GetDirectoryName(appFull);
             foreach (string f in Directory.GetFiles(beside))
             {
                 string name = System.IO.Path.GetFileName(f);
                 if (name.EndsWith(".bat", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "README.txt", StringComparison.OrdinalIgnoreCase))
-                { CopyOne(f, System.IO.Path.Combine(target, name), root); n++; }
+                    r.Add(new string[] { f, name });
             }
             foreach (string f in Directory.GetFiles(appFull, "*", SearchOption.AllDirectories))
             {
@@ -1399,11 +1410,166 @@ namespace GammaCoop
                 if (name == "last_root.txt" || name == "load_request.txt") continue;
                 string ext = System.IO.Path.GetExtension(name).ToLowerInvariant();
                 if (ext == ".zip" || ext == ".tmp" || ext == ".log") continue;
-                CopyOne(f, System.IO.Path.Combine(target, @"installer\" + rel), root);
-                n++;
+                r.Add(new string[] { f, @"installer\" + rel });
             }
-            log("Установщик скопирован в " + target + ": файлов " + n);
-            return n;
+            return r;
+        }
+
+        // text files: CRLF -> LF, so line endings do not change the hash (binary files, with a zero byte, stay as they are)
+        static byte[] NormText(byte[] b)
+        {
+            if (Array.IndexOf(b, (byte)0) >= 0) return b;
+            List<byte> o = new List<byte>(b.Length);
+            for (int i = 0; i < b.Length; i++)
+                if (!(b[i] == 13 && i + 1 < b.Length && b[i + 1] == 10)) o.Add(b[i]);
+            return o.ToArray();
+        }
+
+        // SHA-1 over the sorted relative paths + contents (CRLF-insensitive) of AppFiles(appDir); the same on the host and the friend
+        public static string AppHash(string appDir)
+        {
+            List<string[]> fl = AppFiles(appDir);
+            foreach (string[] f in fl) f[1] = f[1].Replace('\\', '/').ToLowerInvariant();
+            fl.Sort(delegate (string[] a, string[] b) { return string.CompareOrdinal(a[1], b[1]); });
+            using (SHA1 h = SHA1.Create())
+            {
+                UTF8Encoding u = new UTF8Encoding(false);
+                foreach (string[] f in fl)
+                {
+                    byte[] c = NormText(File.ReadAllBytes(f[0]));
+                    byte[] hd = u.GetBytes(f[1] + "\n" + c.Length + "\n");
+                    h.TransformBlock(hd, 0, hd.Length, null, 0);
+                    h.TransformBlock(c, 0, c.Length, null, 0);
+                }
+                h.TransformFinalBlock(new byte[0], 0, 0);
+                return Hex(h.Hash);
+            }
+        }
+
+        // the launcher exe from launcher\*.cs of the app; false + the compiler output in `output` on failure
+        public static bool CompileLauncher(string appDir, string exeOut, Action<string> log, out string output)
+        {
+            string csc = System.IO.Path.Combine(Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows", @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+            string args = "/nologo /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /out:" + Quote(exeOut);
+            string ico = System.IO.Path.Combine(appDir, @"launcher\icon.ico");
+            if (File.Exists(ico)) args += " /win32icon:" + Quote(ico);
+            foreach (string s in new string[] { "Launcher.cs", "CrashLogs.cs", "SyncCheck.cs" }) args += " " + Quote(System.IO.Path.Combine(appDir, @"launcher\" + s));
+            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(csc, args);
+            psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            log("Сборка лаунчера: csc " + args);
+            string outp; int code;
+            using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+            {
+                string er = null;
+                System.Threading.Thread t = new System.Threading.Thread(delegate () { er = p.StandardError.ReadToEnd(); });
+                t.Start();
+                outp = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(); t.Join();
+                outp += er;
+                code = p.ExitCode;
+            }
+            log("csc: код " + code + "\n" + outp);
+            output = outp;
+            return code == 0;
+        }
+
+        static string Quote(string s) { return "\"" + s + "\""; }
+
+        static string LauncherStamp(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\launcher_src.hash"); }
+
+        // remembers which app sources the launcher exe was built from
+        public static void WriteLauncherStamp(string root, string appDir)
+        {
+            try { File.WriteAllText(LauncherStamp(root), AppHash(appDir), new UTF8Encoding(false)); } catch (Exception) { }
+        }
+
+        // The app inside the build file (app/…) is newer than the installed one: swap the files in, rebuild exeOut.
+        // Returns 0 = nothing to do (old build without app/, same hash, or this is the developer's copy outside root\GAMMA Coop\app),
+        // 1 = updated, 2 = files updated but the exe could not be replaced (it is locked; tried `tries` times, 1 s apart), -1 = failed (a failure during the file swap can leave it half-done; the hash still differs, so the next build load redoes it).
+        public static int UpdateApp(string zipPath, string appDir, string root, string exeOut, int tries, Action<string> log)
+        {
+            string appFull = System.IO.Path.GetFullPath(appDir).TrimEnd('\\');
+            string target = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, @"GAMMA Coop\app")).TrimEnd('\\');
+            if (!appFull.StartsWith(target + "\\", StringComparison.OrdinalIgnoreCase)) return 0;
+            string want;
+            try { using (ZipArchive z = ZipFile.OpenRead(zipPath)) want = Str(ReadManifest(z), "appHash"); }
+            catch (Exception) { return 0; }
+            if (want.Length == 0) return 0;
+            bool same = string.Equals(want, AppHash(appDir), StringComparison.OrdinalIgnoreCase);
+            if (same)
+            {
+                // sources already new; the exe is rebuilt only when an earlier try left it old (stamp differs)
+                string st = LauncherStamp(root);
+                if (!File.Exists(st) || string.Equals(File.ReadAllText(st).Trim(), want, StringComparison.OrdinalIgnoreCase)) return 0;
+                log("Лаунчер собран из старых файлов — пробую пересобрать");
+            }
+            else
+            {
+                string tmpDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(target), "app_new_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(tmpDir);
+                    using (ZipArchive z = ZipFile.OpenRead(zipPath))
+                        foreach (ZipArchiveEntry e in z.Entries)
+                        {
+                            if (!e.FullName.StartsWith("app/", StringComparison.OrdinalIgnoreCase) || e.FullName.EndsWith("/")) continue;
+                            string dest = Dest(tmpDir, e.FullName.Substring(4));
+                            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
+                            using (Stream s = e.Open()) using (FileStream o = File.Create(dest)) s.CopyTo(o);
+                        }
+                    string newInst = System.IO.Path.Combine(tmpDir, "installer");
+                    if (!Directory.Exists(newInst) || !string.Equals(AppHash(newInst), want, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("файлы приложения в сборке не совпали с контрольной суммой");
+                    Dictionary<string, bool> keep = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                    int changed = 0;
+                    foreach (string[] f in AppFiles(newInst))
+                    {
+                        keep[f[1]] = true;
+                        string d = System.IO.Path.Combine(target, f[1]);
+                        if (File.Exists(d) && SameBytes(File.ReadAllBytes(f[0]), File.ReadAllBytes(d))) continue;   // a running .bat is not rewritten for nothing
+                        CopyOne(f[0], d, root); changed++;
+                    }
+                    int gone = 0;
+                    foreach (string[] f in AppFiles(appDir)) if (!keep.ContainsKey(f[1])) { Safety.DeleteFile(root, f[0]); gone++; }
+                    log("Приложение обновлено из сборки: файлов заменено " + changed + ", убрано " + gone);
+                    File.WriteAllText(LauncherStamp(root), "stale", new UTF8Encoding(false));   // the exe is not rebuilt yet
+                }
+                catch (Exception e) { log("Приложение из сборки не обновлено (старое осталось): " + e.Message); return -1; }
+                finally { try { Safety.DeleteDir(root, tmpDir); } catch (Exception) { } }
+            }
+            // rebuild the exe next to the old one, then put it in place (retry: the old launcher may still be shutting down)
+            string newExe = exeOut + ".new";
+            string co;
+            try
+            {
+                if (!CompileLauncher(appDir, newExe, log, out co)) { log("Лаунчер не пересобрался: " + co); return 2; }
+                for (int i = 0; i < tries; i++)
+                {
+                    try
+                    {
+                        File.Copy(newExe, exeOut, true);
+                        WriteLauncherStamp(root, appDir);
+                        log("Лаунчер обновлён до версии сборки хоста");
+                        return 1;
+                    }
+                    catch (Exception e)
+                    {
+                        log("GAMMA Coop.exe занят (" + (i + 1) + "/" + tries + "): " + e.Message);
+                        if (i + 1 < tries) System.Threading.Thread.Sleep(1000);
+                    }
+                }
+                log("GAMMA Coop.exe всё ещё занят — старый лаунчер оставлен, новые файлы уже на месте; обновится при следующей загрузке сборки");
+                return 2;
+            }
+            finally { try { if (File.Exists(newExe)) File.Delete(newExe); } catch (Exception) { } }
+        }
+
+        static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
         }
 
         // ------------------------------------------------------------ building a build file (sender side)
@@ -1421,7 +1587,13 @@ namespace GammaCoop
         // profile = MO2 profile to build from (null = the one selected in MO2)
         public static string Build(string hostRoot, string outZip, Action<string> log, string passportDir, Action<double, string> prog, Func<bool> aborted, string profile)
         {
-            string gamma = System.IO.Path.Combine(hostRoot, "GAMMA");
+            return Build(hostRoot, outZip, log, passportDir, prog, aborted, profile, null);
+        }
+
+        // appDir != null: the installer's own files go into the zip as app/… (+ appHash in manifest.json) so a friend's app can update itself
+        public static string Build(string hostRoot, string outZip, Action<string> log, string passportDir, Action<double, string> prog, Func<bool> aborted, string profile, string appDir)
+        {
+            string gamma =System.IO.Path.Combine(hostRoot, "GAMMA");
             string anomaly = System.IO.Path.Combine(hostRoot, "ANOMALY");
             if (string.IsNullOrEmpty(profile) || !ValidName(profile)) profile = ActiveProfile(gamma);
             log("Сборка из профиля MO2: " + profile);
@@ -1556,6 +1728,23 @@ namespace GammaCoop
                         if (i % 200 == 0 || i == names.Count - 1) log("  " + (i + 1) + " / " + names.Count + " файлов");
                     }
                     idLines.Sort(StringComparer.Ordinal);
+                    string appHash = null;
+                    if (appDir != null)
+                    {
+                        // not in "files" and not in buildId: older installers ignore it, and an app-only change is not a new build
+                        List<string[]> af = AppFiles(appDir);
+                        long ab = 0;
+                        foreach (string[] f in af)
+                        {
+                            ZipArchiveEntry ae = z.CreateEntry("app/" + f[1].Replace('\\', '/'), CompressionLevel.Optimal);
+                            ae.LastWriteTime = DateTime.Now;
+                            byte[] data = File.ReadAllBytes(f[0]);
+                            using (Stream o = ae.Open()) o.Write(data, 0, data.Length);
+                            ab += data.Length;
+                        }
+                        appHash = AppHash(appDir);
+                        log("Приложение в сборке: файлов " + af.Count + ", " + (ab / 1024) + " КБ, хэш " + appHash.Substring(0, 8));
+                    }
                     string buildId;
                     using (SHA256 h = SHA256.Create()) buildId = Hex(h.ComputeHash(new UTF8Encoding(false).GetBytes(string.Join("\n", idLines.ToArray())))).Substring(0, 12);
 
@@ -1567,6 +1756,7 @@ namespace GammaCoop
                     man["sourceComputer"] = Environment.MachineName;
                     man["profile"] = profile;
                     if (hasKeys) man["hasKeybinds"] = true;
+                    if (appHash != null) man["appHash"] = appHash;
                     man["mods"] = new List<object>(mods.ToArray());
                     Dictionary<string, object> g = new Dictionary<string, object>();
                     foreach (KeyValuePair<string, string> kv in commits) g[kv.Key] = kv.Value;
