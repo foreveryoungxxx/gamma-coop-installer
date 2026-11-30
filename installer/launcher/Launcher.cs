@@ -652,6 +652,7 @@ static class Launcher
             if (!MoRunning() && !GameRunning() && OfferUpdate()) return 0;
             if (!GameRunning()) CollectCrashes("start");
             if (!MoRunning()) StartMo(mo, gammaDir);
+            StartDotifyBridge();
             Loop();
         }
         return 0;
@@ -711,6 +712,23 @@ static class Launcher
         if (string.IsNullOrEmpty(name)) name = "GAMMA Coop";
         if (name.IndexOfAny(new char[] { '"', '\\', '/' }) >= 0) return null;
         return File.Exists(Path.Combine(gammaDir, @"profiles\" + name + @"\modlist.txt")) ? name : null;
+    }
+
+    // the optional "GAMMA Coop - Dotify Radio" mod ships a helper exe that lets the game control Dotify; it ends itself after the game closes
+    static void StartDotifyBridge()
+    {
+        try
+        {
+            string exe = Path.Combine(root, @"GAMMA\mods\GAMMA Coop - Dotify Radio\bridge\DotifyBridge.exe");
+            if (!File.Exists(exe)) return;
+            ProcessStartInfo psi = new ProcessStartInfo(exe, "\"" + root + "\"");
+            psi.WorkingDirectory = Path.GetDirectoryName(exe);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            Process.Start(psi);
+            Log("started DotifyBridge");
+        }
+        catch (Exception e) { Log("cannot start DotifyBridge: " + e.Message); }
     }
 
     static void StartMo(string mo, string dir)
