@@ -621,10 +621,15 @@ namespace GammaCoop
             LW(p, "Моды (" + pk.Mods.Count + "): " + string.Join(", ", pk.Mods.ToArray()), CText);
             L(p, "", CText);
             LW(p, "Отправь этот файл друзьям (например через LocalSend). У них: ярлык «GAMMA Coop» с зажатым Shift → [2] Загрузить сборку (или просто запуск ярлыка — он сам предложит обновиться).", CWarn);
-            p.Keys = "[Enter] В меню   [O] Показать файл в папке" + (!string.IsNullOrEmpty(profile) ? "   [R] Переименовать профиль" : "");
+            p.Keys = "[Enter] В меню   [S] Отправить через LocalSend   [O] Показать файл в папке" + (!string.IsNullOrEmpty(profile) ? "   [R] Переименовать профиль" : "");
             p.OnEnter = delegate (int i) { HubHome(); };
             string path = pk.Path;
             p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(path); };
+            p.Hot[ConsoleKey.S] = delegate ()
+            {
+                if (SendViaLocalSend(pk.Path)) SetMsg("LocalSend открыт, файл уже выбран — выбери друга", COk, 6);
+                else SetMsg("LocalSend не найден — поставь его с localsend.org", CWarn, 6);
+            };
             if (!string.IsNullOrEmpty(profile))
                 p.Hot[ConsoleKey.R] = delegate ()
                 {
@@ -645,7 +650,78 @@ namespace GammaCoop
                     });
                 };
             pg = p;
-            if (first) OpenInExplorer(path);
+            if (first)
+            {
+                OpenInExplorer(path);
+                if (SendViaLocalSend(pk.Path)) SetMsg("LocalSend открыт, файл уже выбран — выбери друга", COk, 6);
+            }
+        }
+
+        // LocalSend exe: the Send To shortcut target, then the usual install folders, then the uninstall registry; null if not found
+        static string FindLocalSend()
+        {
+            try
+            {
+                string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\SendTo\LocalSend.lnk");
+                if (File.Exists(lnk))
+                {
+                    Type t = Type.GetTypeFromProgID("WScript.Shell");
+                    object sh = Activator.CreateInstance(t);
+                    object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+                    string tg = (string)sc.GetType().InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, sc, null);
+                    if (!string.IsNullOrEmpty(tg) && File.Exists(tg)) return tg;
+                }
+            }
+            catch (Exception) { }
+            try
+            {
+                foreach (string d in new string[] { Environment.GetEnvironmentVariable("ProgramFiles"), Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", "Programs") })
+                {
+                    if (string.IsNullOrEmpty(d)) continue;
+                    string f = Path.Combine(d, @"LocalSend\localsend_app.exe");
+                    if (File.Exists(f)) return f;
+                }
+            }
+            catch (Exception) { }
+            try
+            {
+                foreach (Microsoft.Win32.RegistryKey hive in new Microsoft.Win32.RegistryKey[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+                    foreach (string sub in new string[] { @"Software\Microsoft\Windows\CurrentVersion\Uninstall", @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" })
+                        using (Microsoft.Win32.RegistryKey u = hive.OpenSubKey(sub))
+                        {
+                            if (u == null) continue;
+                            foreach (string n in u.GetSubKeyNames())
+                                using (Microsoft.Win32.RegistryKey k = u.OpenSubKey(n))
+                                {
+                                    string dn = k == null ? null : k.GetValue("DisplayName") as string;
+                                    string loc = k == null ? null : k.GetValue("InstallLocation") as string;
+                                    if (dn == null || loc == null || dn.IndexOf("LocalSend", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                                    string f = Path.Combine(loc.Trim('"'), "localsend_app.exe");
+                                    if (File.Exists(f)) return f;
+                                }
+                        }
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        List<string> simLocalSend = new List<string>();   // -Simulate: the file paths LocalSend would have been started with
+
+        // opens LocalSend with the build file already selected; returns false if LocalSend isn't installed
+        bool SendViaLocalSend(string path)
+        {
+            Log("LocalSend: " + path);
+            if (simulate) { simLocalSend.Add(path); return true; }
+            string exe = FindLocalSend();
+            if (exe == null) return false;
+            try
+            {
+                ProcessStartInfo si = new ProcessStartInfo(exe, "\"" + path + "\"");
+                si.UseShellExecute = false;
+                Process.Start(si);
+                return true;
+            }
+            catch (Exception e) { Log("LocalSend не запустился: " + e.Message); return false; }
         }
 
         void OpenInExplorer(string path)
@@ -1932,10 +2008,12 @@ namespace GammaCoop
             HubKey(Key(ConsoleKey.DownArrow, '\0')); em("hub: menu, [2] selected");
 
             // [3] save
+            simLocalSend.Clear();
             HubEnter(2); em("hub: [3] choose profile");
             HubKey(Key(ConsoleKey.UpArrow, '\0')); em("hub: [3] profile G.A.M.M.A selected");
             HubKey(enter); em("hub: [3] build saved");
             bool simSaveOk = pg != null && pg.Title == "СБОРКА ГОТОВА";
+            bool lsOk = simLocalSend.Count == 1 && simLocalSend[0] == @"C:\Users\Player\Downloads\GAMMA_Coop_build_20261126-1405.zip";   // auto-start right after the save
             HubKey(Key(ConsoleKey.R, 'r')); em("hub: [3] rename the source profile");
             HubKey(Key(ConsoleKey.End, '\0'));   // the old name comes selected; End keeps it and adds to it
             HubKey(Key(ConsoleKey.Spacebar, ' ')); HubKey(Key(ConsoleKey.D2, '2'));
@@ -1944,6 +2022,10 @@ namespace GammaCoop
             simSaveOk = simSaveOk && simProfiles != null && simProfiles.Contains("G.A.M.M.A 2") && pg != null && pg.Title == "СБОРКА ГОТОВА"
                 && string.Join("\n", pg.Lines.ToArray()).Contains("GAMMA_Coop_build_G.A.M.M.A 2_20261126-1405.zip");
             simProfiles = null;
+            // [R] does not re-send; [S] sends the renamed file
+            lsOk = lsOk && simLocalSend.Count == 1;
+            HubKey(Key(ConsoleKey.S, 's')); em("hub: [3] [S] LocalSend after the rename");
+            lsOk = lsOk && simLocalSend.Count == 2 && simLocalSend[1] == @"C:\Users\Player\Downloads\GAMMA_Coop_build_G.A.M.M.A 2_20261126-1405.zip";
             HubKey(enter);
 
             // [2] load: the same build is already installed
@@ -2126,7 +2208,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }
