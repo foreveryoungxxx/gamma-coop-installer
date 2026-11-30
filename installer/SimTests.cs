@@ -740,7 +740,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys, gfx, crash, prof;
+            string gitBase, keys, gfx, crash, prof, sync;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -752,10 +752,102 @@ namespace GammaCoop
                 try { gfx = TestGraphics(); } catch (Exception e) { gfx = TFail("исключение " + e); }
                 try { crash = TestCrashLogs(tmp); } catch (Exception e) { crash = TFail("исключение " + e); }
                 try { prof = TestProfileRename(tmp); } catch (Exception e) { prof = TFail("исключение " + e); }
+                try { sync = TestSyncCheck(tmp); } catch (Exception e) { sync = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\"}";
+        }
+
+        // a game folder + a build zip made from it (manifest.json + files.manifest) and installed.json with the same buildId
+        static string MakeSyncZip(string zip, string d, string buildId, string created)
+        {
+            string g = Path.Combine(d, "GAMMA");
+            string ft = Integrity.BuildManifestText(g, Integrity.EnabledMods(Path.Combine(g, @"profiles\G.A.M.M.A\modlist.txt")), null, null, null);
+            Directory.CreateDirectory(Path.GetDirectoryName(zip));
+            if (File.Exists(zip)) File.Delete(zip);
+            using (ZipArchive z = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                byte[] fb = new UTF8Encoding(false).GetBytes(ft);
+                using (Stream o = z.CreateEntry("files.manifest").Open()) o.Write(fb, 0, fb.Length);
+                byte[] mb = new UTF8Encoding(false).GetBytes("{\"format\":3,\"buildId\":\"" + buildId + "\",\"created\":\"" + created + "\",\"profile\":\"G.A.M.M.A\"}");
+                using (Stream o = z.CreateEntry("manifest.json").Open()) o.Write(mb, 0, mb.Length);
+            }
+            return zip;
+        }
+
+        static void MakeSyncRoot(string d)
+        {
+            MakeTree(d);
+            WF(d, @"GAMMA\profiles\G.A.M.M.A\modlist.txt", "# list\r\n+ModA\r\n+ModB\r\n+ModC\r\n+ModD\r\n-Off\r\n+Sec_separator\r\n");
+            MakeSyncZip(Path.Combine(d, @"GAMMA Coop\builds\GAMMA_Coop_build_a.zip"), d, "bid1", "2026-11-20T10:00:00Z");
+            WF(d, @"GAMMA Coop\installed.json", "{\"buildId\":\"bid1\"}");
+            // the per-user MCM mod and the coop MCM mod are on locally; they must not count as extra mods
+            string ml = Path.Combine(d, @"GAMMA\profiles\G.A.M.M.A\modlist.txt");
+            File.AppendAllText(ml, "+" + Coop.McmModName + "\r\n+" + Coop.CoopMcmMod + "\r\n", new UTF8Encoding(false));
+            WF(d, @"GAMMA\mods\" + Coop.CoopMcmMod + @"\gamedata\configs\axr_options.ltx", "coop=1\r\n");
+        }
+
+        static string SyncKinds(SyncResult r)
+        {
+            string s = "";
+            foreach (SyncProblem p in r.Problems) s += p.Mod + ":" + p.Kind + ";";
+            return s;
+        }
+
+        // the pre-launch check: untouched / text changed / CRLF only / file gone / mod off / extra mod / host role
+        string TestSyncCheck(string tmp)
+        {
+            string d = Path.Combine(tmp, "sync");
+            MakeSyncRoot(d);
+            string ml = Path.Combine(d, @"GAMMA\profiles\G.A.M.M.A\modlist.txt");
+            string mlText = File.ReadAllText(ml);
+            SyncResult r = SyncCheck.Run(d);
+            if (r.Error.Length > 0 || r.NoReference || r.Role != "friend" || r.Problems.Count != 0 || r.ModsChecked != 4) return TFail("нетронутая игра: " + r.Error + " " + r.Role + " " + SyncKinds(r) + " " + r.ModsChecked);
+            WF(d, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=BBBB\r\n");
+            r = SyncCheck.Run(d);
+            if (SyncKinds(r) != "ModD:содержимое другое;") return TFail("изменённый текст: " + SyncKinds(r));
+            WF(d, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=AAAA\r\n");
+            WF(d, @"GAMMA\mods\ModC\gamedata\c.ltx", "[c]\nv=1\n");
+            r = SyncCheck.Run(d);
+            if (r.Problems.Count != 0) return TFail("только CRLF: " + SyncKinds(r));
+            string sc = Path.Combine(d, @"GAMMA\mods\ModA\gamedata\scripts\s.script");
+            string keep = File.ReadAllText(sc);
+            File.Delete(sc);
+            r = SyncCheck.Run(d);
+            if (SyncKinds(r) != "ModA:нет файла;") return TFail("нет файла: " + SyncKinds(r));
+            File.WriteAllText(sc, keep, new UTF8Encoding(false));
+            File.WriteAllText(ml, mlText.Replace("+ModC", "-ModC"), new UTF8Encoding(false));
+            r = SyncCheck.Run(d);
+            if (SyncKinds(r) != "ModC:выключен;") return TFail("мод выключен: " + SyncKinds(r));
+            File.WriteAllText(ml, mlText + "+ModE\r\n", new UTF8Encoding(false));
+            r = SyncCheck.Run(d);
+            if (r.Problems.Count != 0) return TFail("мод без папки посчитан лишним: " + SyncKinds(r));
+            WF(d, @"GAMMA\mods\ModE\gamedata\e.ltx", "[e]\r\n");
+            r = SyncCheck.Run(d);
+            if (SyncKinds(r) != "ModE:лишний мод;") return TFail("лишний мод: " + SyncKinds(r));
+            if (!r.Summary(5).StartsWith("1 мод: ModE (лишний мод)")) return TFail("краткий итог: " + r.Summary(5));
+            File.WriteAllText(ml, mlText, new UTF8Encoding(false));
+
+            // a build the host saved later: the role is host, and the same comparison runs against it
+            string hz = MakeSyncZip(Path.Combine(tmp, @"sync_saved\GAMMA_Coop_build_x.zip"), d, "bid2", "2026-11-28T10:00:00Z");
+            SyncCheck.SetLastSaved(d, hz);
+            r = SyncCheck.Run(d);
+            if (r.Role != "host" || r.Problems.Count != 0 || r.ReferenceZip != hz) return TFail("роль хоста: " + r.Role + " " + SyncKinds(r));
+            WF(d, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=CCCC\r\n");
+            r = SyncCheck.Run(d);
+            if (r.Role != "host" || SyncKinds(r) != "ModD:содержимое другое;") return TFail("хост изменил мод: " + SyncKinds(r));
+            // an older saved build loses against the applied one
+            string oz = MakeSyncZip(Path.Combine(tmp, @"sync_saved\GAMMA_Coop_build_old.zip"), d, "bid0", "2026-11-01T10:00:00Z");
+            SyncCheck.SetLastSaved(d, oz);
+            if (SyncCheck.Run(d).Role != "friend") return TFail("старая сохранённая сборка перебила применённую");
+            // nothing to compare with
+            string e = Path.Combine(tmp, "sync_empty");
+            Directory.CreateDirectory(e);
+            r = SyncCheck.Run(e);
+            if (!r.NoReference || r.Error.Length > 0) return TFail("нет сборки: " + r.Error);
+            if (SyncCheck.Run(Path.Combine(tmp, "no-such-folder")).Role != "") return TFail("нет папки");
+            return "OK";
         }
 
         // renaming an MO2 profile: folder moves, ModOrganizer.ini and play_profile.txt follow, bad names change nothing

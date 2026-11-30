@@ -1080,8 +1080,10 @@ namespace GammaCoop
             {
                 string src = Path.Combine(appDir, @"launcher\Launcher.cs");
                 string crashSrc = Path.Combine(appDir, @"launcher\CrashLogs.cs");
+                string syncSrc = Path.Combine(appDir, @"launcher\SyncCheck.cs");
                 string guide = Path.Combine(appDir, @"guide\guide.html");
                 if (!File.Exists(crashSrc)) { Fail(@"Нет файла installer\launcher\CrashLogs.cs — ярлык не собрать."); return false; }
+                if (!File.Exists(syncSrc)) { Fail(@"Нет файла installer\launcher\SyncCheck.cs — ярлык не собрать."); return false; }
                 if (!File.Exists(src)) { Fail(@"Нет файла installer\launcher\Launcher.cs — ярлык не собрать."); return false; }
                 if (!File.Exists(guide)) { Fail(@"Нет файла installer\guide\guide.html — инструкцию не положить."); return false; }
                 string csc = Path.Combine(Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows", @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
@@ -1089,7 +1091,7 @@ namespace GammaCoop
                 string args = "/nologo /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /out:" + Q(exeOut);
                 string ico = Path.Combine(appDir, @"launcher\icon.ico");
                 if (File.Exists(ico)) args += " /win32icon:" + Q(ico);
-                args += " " + Q(src) + " " + Q(crashSrc);
+                args += " " + Q(src) + " " + Q(crashSrc) + " " + Q(syncSrc);
                 ProcessStartInfo psi = new ProcessStartInfo(csc, args);
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;

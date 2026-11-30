@@ -1,5 +1,5 @@
 ﻿// GAMMA Coop launcher: starts Mod Organizer 2 and bridges Discord Rich Presence.
-// Build: csc.exe /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll Launcher.cs CrashLogs.cs
+// Build: csc.exe /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll Launcher.cs CrashLogs.cs SyncCheck.cs
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -651,8 +651,10 @@ static class Launcher
             if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift && OpenHub()) return 0;
             if (!MoRunning() && !GameRunning() && OfferUpdate()) return 0;
             if (!GameRunning()) CollectCrashes("start");
+            bool gameNow = GameRunning();
             if (!MoRunning()) StartMo(mo, gammaDir);
             StartDotifyBridge();
+            if (!gameNow) StartSyncCheck();
             Loop();
         }
         return 0;
@@ -678,6 +680,49 @@ static class Launcher
                     Process.Start("explorer.exe", "\"" + folder + "\"");
             }
             catch (Exception e) { Log("crash notice failed: " + e.Message); }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    // in the background (never blocks MO2 or the RPC loop): does this game match the build both players should be on?
+    static void StartSyncCheck()
+    {
+        Thread t = new Thread(delegate ()
+        {
+            try
+            {
+                SyncResult r = SyncCheck.Run(root);
+                Log("sync check: role " + (r.Role.Length > 0 ? r.Role : "-") + (r.NoReference ? ", no reference build" : "") + ", mods " + r.ModsChecked
+                    + ", problems " + r.Problems.Count + (r.Problems.Count > 0 ? " (" + r.Summary(5) + ")" : "")
+                    + ", " + r.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s" + (r.Error.Length > 0 ? ", error: " + r.Error : ""));
+                if (r.NoReference || r.Error.Length > 0 || r.Problems.Count == 0) return;
+                ShowSyncNotice(r);
+            }
+            catch (Exception e) { Log("sync check failed: " + e.Message); }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    static void ShowSyncNotice(SyncResult r)
+    {
+        Thread t = new Thread(delegate ()
+        {
+            try
+            {
+                if (r.Role == "host")
+                {
+                    MessageBox.Show("Ты поменял моды после последней сборки (" + r.ReferenceWhen + "):\n" + r.Summary(5)
+                        + "\n\nДруг с этой сборкой не совпадёт. Сделай новую сборку: ярлык GAMMA Coop с Shift → [3], и отправь другу.",
+                        "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else if (MessageBox.Show("Твоя игра отличается от сборки хоста (сборка от " + r.ReferenceWhen + "):\n" + r.Summary(5)
+                    + "\n\nТак xrRazom может не пустить в игру или будет рассинхрон.\nОткрыть GAMMA Coop, чтобы починить? (там [5] Проверить целостность → [4] Починить кооп)",
+                    "GAMMA Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    OpenHub();
+            }
+            catch (Exception e) { Log("sync notice failed: " + e.Message); }
         });
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
@@ -746,6 +791,41 @@ static class Launcher
         catch (Exception e) { Log("cannot start MO2: " + e.Message); }
     }
 
+    // true when the "Discord RPC" mod is enabled in the profile the game runs with (checked at most once a minute)
+    static bool rpcOn;
+    static long rpcCheckedAt = -1;
+    static readonly Stopwatch rpcClock = Stopwatch.StartNew();
+
+    static bool RpcModOn()
+    {
+        if (rpcCheckedAt >= 0 && rpcClock.ElapsedMilliseconds - rpcCheckedAt < 60000) return rpcOn;
+        rpcCheckedAt = rpcClock.ElapsedMilliseconds;
+        bool on = false;
+        try
+        {
+            string gammaDir = Path.Combine(root, "GAMMA");
+            string prof = null;
+            string ini = Path.Combine(gammaDir, "ModOrganizer.ini");
+            if (File.Exists(ini))
+                foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
+                {
+                    if (!line.StartsWith("selected_profile=", StringComparison.OrdinalIgnoreCase)) continue;
+                    string v = line.Substring(17).Trim();
+                    if (v.StartsWith("@ByteArray(") && v.EndsWith(")")) v = v.Substring(11, v.Length - 12);
+                    prof = v;
+                }
+            if (string.IsNullOrEmpty(prof)) prof = PlayProfile(gammaDir);
+            string ml = prof != null ? Path.Combine(gammaDir, @"profiles\" + prof + @"\modlist.txt") : null;
+            if (ml != null && File.Exists(ml))
+                foreach (string line in File.ReadAllLines(ml, Encoding.UTF8))
+                    if (line.Trim() == "+Discord RPC") { on = true; break; }
+        }
+        catch (Exception) { }
+        if (on != rpcOn) Log("Discord RPC mod " + (on ? "on" : "off"));
+        rpcOn = on;
+        return on;
+    }
+
     static void Loop()
     {
         Stopwatch sw = Stopwatch.StartNew();
@@ -778,7 +858,9 @@ static class Launcher
                     nextRpc = sw.ElapsedMilliseconds + UpdateEverySec * 1000;
                     string key;
                     Dictionary<string, object> act = null;
-                    if (game)
+                    if (game && !RpcModOn())
+                        key = "";   // our "Discord RPC" mod is off: leave Discord to GAMMA's own status
+                    else if (game)
                     {
                         bool fresh;
                         act = BuildActivity(ReadData(out fresh), fresh);

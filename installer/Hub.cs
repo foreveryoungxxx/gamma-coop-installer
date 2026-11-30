@@ -106,6 +106,8 @@ namespace GammaCoop
         void PumpHub()
         {
             PumpJob();
+            SyncResult sr = syncRes;
+            if (sr != null && clock.Elapsed.TotalSeconds >= msgUntil) { syncRes = null; ShowSync(sr); }
             Page p = pg;
             if (p != null && p.Tick != null) p.Tick();
             if (p != null && p.Poll != null)
@@ -146,8 +148,29 @@ namespace GammaCoop
                 int n = CrashLogs.Collect(r, out last);
                 Log("Вылеты: сохранено " + n + (n > 0 ? ", " + last : ""));
                 if (n > 0) SetMsg("Сохранено вылетов: " + n + " — смотри [L]", CWarn, 8);
+                StartSyncNotice(r);
             }
             catch (Exception e) { Log("Вылеты: " + e.Message); }
+        }
+
+        // the game against the build both players should be on: checked in the background, the result shows up as a one-line message
+        volatile SyncResult syncRes;
+
+        void StartSyncNotice(string r)
+        {
+            if (syncJobs) { ShowSync(SyncCheck.Run(r)); return; }
+            Thread th = new Thread(delegate () { syncRes = SyncCheck.Run(r); });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void ShowSync(SyncResult s)
+        {
+            Log("Сверка со сборкой: роль " + (s.Role.Length > 0 ? s.Role : "-") + (s.NoReference ? ", сборки для сверки нет" : "") + ", модов " + s.ModsChecked + ", отличий " + s.Problems.Count
+                + (s.Problems.Count > 0 ? " (" + s.Summary(5) + ")" : "") + ", " + s.Seconds.ToString("0.0", Inv) + " с" + (s.Error.Length > 0 ? ", ошибка: " + s.Error : ""));
+            if (s.Problems.Count == 0) return;
+            if (s.Role == "host") SetMsg("Моды изменились после последней сборки (" + s.Problems.Count + ") — сделай новую [3]", CWarn, 12);
+            else SetMsg("Игра отличается от сборки хоста (" + s.Problems.Count + " модов) — смотри [5]", CWarn, 12);
         }
 
         void StartCrashes()
@@ -576,6 +599,7 @@ namespace GammaCoop
                         delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; }, profile);
                     PackInfo pk = Coop.Probe(outZip);
                     if (pk == null) throw new Exception("собранный файл не открывается: " + outZip);
+                    SyncCheck.SetLastSaved(r, outZip);
                     return new object[] { pk, int.Parse(res.Split('|')[0], Inv) };
                 }, delegate (Job j)
                 {
@@ -613,7 +637,7 @@ namespace GammaCoop
                         string np = Path.Combine(Path.GetDirectoryName(pk.Path), fresh);
                         if (!simulate && File.Exists(pk.Path) && !File.Exists(np))
                         {
-                            try { File.Move(pk.Path, np); Log("Файл сборки переименован: " + np); pk.Path = np; }
+                            try { File.Move(pk.Path, np); Log("Файл сборки переименован: " + np); pk.Path = np; SyncCheck.SetLastSaved(r, np); }
                             catch (Exception e) { Log("Файл сборки не переименован: " + e.Message); }
                         }
                         else if (simulate) pk.Path = np;
@@ -2063,6 +2087,30 @@ namespace GammaCoop
             finally { simCrashRoot = null; crashChecked.Clear(); try { Directory.Delete(crashTmp, true); } catch (Exception) { } }
             screen = 3; pg = null; msg = null;
 
+            // the pre-launch sync check on hub open: a friend whose mod differs, then a host who changed mods after saving
+            string syncOk = "no";
+            string syncTmp = Path.Combine(Path.GetTempPath(), "gc_hubsync_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                MakeSyncRoot(syncTmp);
+                WF(syncTmp, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=BBBB\r\n");
+                simCrashRoot = syncTmp;
+                crashChecked.Clear(); msg = null;
+                CrashCheck();
+                string fm = msg ?? "";
+                em("hub: sync check, friend");
+                SyncCheck.SetLastSaved(syncTmp, MakeSyncZip(Path.Combine(syncTmp, @"GAMMA Coop\saved\h.zip"), syncTmp, "bid9", "2026-11-28T10:00:00Z"));
+                WF(syncTmp, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=CCCC\r\n");
+                crashChecked.Clear(); msg = null;
+                CrashCheck();
+                string hm = msg ?? "";
+                em("hub: sync check, host");
+                syncOk = (fm.Contains("Игра отличается от сборки хоста (1") && hm.Contains("Моды изменились после последней сборки (1")).ToString();
+            }
+            catch (Exception ex) { syncOk = "ошибка " + ex.Message; }
+            finally { simCrashRoot = null; crashChecked.Clear(); try { Directory.Delete(syncTmp, true); } catch (Exception) { } }
+            screen = 3; pg = null; msg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -2078,7 +2126,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }
