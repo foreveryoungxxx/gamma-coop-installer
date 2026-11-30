@@ -742,6 +742,7 @@ namespace GammaCoop
             WF(hostApp, "Coop.cs", "// v2\r\nline\r\n");
             WF(hostApp, @"passport\modlist.stock.txt", "+Stock\r\n");
             WF(hostApp, @"passport\passport.json", "{\"repos\":{}}");
+            WF(hostApp, "version.txt", "Alpha 9\r\n");
             WF(hostApp, "last_root.txt", "HOSTROOT");
             WF(hostApp, @"logs\x.log", "log");
             WF(Path.Combine(tmp, "ah"), "GAMMA Coop.bat", "@echo off\r\n");
@@ -762,6 +763,11 @@ namespace GammaCoop
                 using (StreamReader sr = new StreamReader(z.GetEntry("manifest.json").Open())) man = sr.ReadToEnd();
             }
             if (!man.Contains("\"appHash\":\"" + hh + "\"")) return TFail("нет appHash в manifest.json");
+            if (!man.Contains("\"appVersion\":\"Alpha 9\"")) return TFail("нет appVersion == version.txt в manifest.json");
+            PackInfo pv = Coop.Probe(zip);
+            if (pv == null || pv.AppVersion != "Alpha 9") return TFail("Probe не прочитал appVersion");
+            string realVer = Coop.AppVersion(appDir);
+            if (realVer == "?" || realVer.Length == 0 || realVer.Contains("0.95")) return TFail("installer\\version.txt не читается: " + realVer);
             using (ZipArchive z = ZipFile.OpenRead(zipOld)) { if (z.GetEntry("app/installer/Coop.cs") != null) return TFail("в сборке без приложения есть app/"); }
             if (Coop.Probe(zip) == null) return TFail("сборка с app/ не открывается");
             // line endings do not change the hash
@@ -776,6 +782,7 @@ namespace GammaCoop
             Coop.CopyApp(hostApp, fr, nolog);
             string fapp = Path.Combine(fr, @"GAMMA Coop\app\installer");
             File.WriteAllText(Path.Combine(fapp, "Coop.cs"), "// v1\r\n", new UTF8Encoding(false));
+            WF(fapp, "version.txt", "Alpha 8");
             WF(fapp, "old_file.txt", "gone");
             WF(fapp, "last_root.txt", "MYROOT");
             WF(fapp, @"logs\y.log", "mine");
@@ -791,6 +798,9 @@ namespace GammaCoop
             byte[] head = new byte[2];
             using (FileStream fs = File.OpenRead(exe)) fs.Read(head, 0, 2);
             if (head[0] != 'M' || head[1] != 'Z' || File.Exists(exe + ".new")) return TFail("exe не exe / остался .new");
+            if (Coop.AppVersion(fapp) != "Alpha 9") return TFail("version.txt друга не обновился");
+            byte[] exeBytes = File.ReadAllBytes(exe);
+            if (IndexOf(exeBytes, Encoding.Unicode.GetBytes("Alpha 9")) < 0) return TFail("в exe лаунчера не зашита версия Alpha 9");
             DateTime t0 = File.GetLastWriteTimeUtc(exe);
             if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 0 || File.GetLastWriteTimeUtc(exe) != t0) return TFail("повторное применение что-то сделало");
             if (Directory.GetDirectories(Path.Combine(fr, "GAMMA Coop"), "app_new_*").Length != 0) return TFail("остался временный каталог");
@@ -806,6 +816,17 @@ namespace GammaCoop
             if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 1 || !File.Exists(exe)) return TFail("повторная сборка exe не удалась");
             if (Coop.UpdateApp(zip, fapp, fr, exe, 3, nolog) != 0) return TFail("после повторной сборки снова что-то делает");
             return "OK";
+        }
+
+        static int IndexOf(byte[] h, byte[] n)
+        {
+            for (int i = 0; i + n.Length <= h.Length; i++)
+            {
+                int j = 0;
+                while (j < n.Length && h[i + j] == n[j]) j++;
+                if (j == n.Length) return i;
+            }
+            return -1;
         }
 
         static bool SameArr(byte[] a, byte[] b)

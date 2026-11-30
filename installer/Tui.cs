@@ -247,7 +247,7 @@ namespace GammaCoop
             mdb.Id = "moddb"; mdb.Label = "ModDB"; mdb.Status = "warn"; mdb.Text = "ModDB: проверится во время загрузки";
             checks.Add(mdb);
             RefreshFolder();
-            Log("GAMMA Coop 0.95, шаг 1. ОС: " + Environment.OSVersion + ". Папка по умолчанию: " + root);
+            Log("GAMMA Coop — установщик " + Coop.AppVersion(rootDir) + ", шаг 1. ОС: " + Environment.OSVersion + ". Папка по умолчанию: " + root);
         }
 
         void AddCheck(string id, string label)
@@ -422,7 +422,7 @@ namespace GammaCoop
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                 req = (HttpWebRequest)WebRequest.Create(url);
-                req.UserAgent = "GammaCoopInstaller/0.95";
+                req.UserAgent = "GammaCoopInstaller/" + Coop.UaVersion();
                 req.Timeout = 8000;
                 req.ReadWriteTimeout = 8000;
                 if (range) req.AddRange(0, 104857599);
@@ -645,7 +645,7 @@ namespace GammaCoop
                 s = b.ToString();
             }
             PutC(19, s, Tone[7]);
-            PutC(20, "GAMMA Coop 0.95  ·  xrRazom 1.5  ·  стабильная", CMuted);
+            PutC(20, "GAMMA Coop  ·  установщик " + Coop.CurrentVersion + "  ·  для GAMMA " + Coop.GammaVer + "  ·  xrRazom " + Coop.XrrazomVer, CMuted);
         }
 
         static int StCol(string st)
@@ -1122,6 +1122,7 @@ namespace GammaCoop
             }
             catch (Exception) { }
 
+                try { Console.Title = "GAMMA Coop — установщик " + Coop.CurrentVersion; } catch (Exception) { }
                 o = Console.Out;
                 o.Write("\x1b[?1049h\x1b[?25l\x1b[2J");
                 Log("Сон ПК запрещён, TUI запущен");

@@ -5,7 +5,9 @@ if errorlevel 1 goto :needadmin
 where wt >nul 2>&1
 if errorlevel 1 goto :direct
 if not "%WT_SESSION%"=="" goto :direct
-start "" wt.exe -w new --title "GAMMA Coop 0.95" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\gamma_coop.ps1"
+set "V=?"
+if exist "%~dp0installer\version.txt" set /p V=<"%~dp0installer\version.txt"
+start "" wt.exe -w new --title "GAMMA Coop - installer %V%" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\gamma_coop.ps1"
 exit /b
 :direct
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\gamma_coop.ps1"

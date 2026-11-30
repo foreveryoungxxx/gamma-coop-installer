@@ -14,6 +14,7 @@ namespace GammaCoop
     public class PackInfo
     {
         public string Path, Build, Xrrazom, Created, Where = "";
+        public string AppVersion = "";   // the host's installer version (manifest appVersion); empty in old builds
         public string BuildId = "", Source = "", Profile = "";
         public int Format = 1;
         public bool HasKeybinds, HasFiles;   // HasFiles: format 3, the build carries the host's file list (files.manifest)
@@ -60,8 +61,30 @@ namespace GammaCoop
     {
         public const string PackName = "GAMMA_Coop_pack.zip";          // old name, still accepted
         public const string BuildPrefix = "GAMMA_Coop_build_";
-        public const string BuildName = "GAMMA Coop 0.95";
+        // label written to manifest.json / installed.json / progress.json ("build"); informational only, never compared
+        public const string BuildName = "GAMMA Coop";
         public const string XrrazomVer = "1.5";
+        public const string GammaVer = "0.9.5";   // the GAMMA modpack version we install (not the installer's)
+
+        // the installer's own version: the single line of installer\version.txt ("Alpha 1"); "?" if it is missing
+        public static string AppVersion(string appDir)
+        {
+            try
+            {
+                if (appDir == null) return "?";
+                string f = System.IO.Path.Combine(appDir, "version.txt");
+                if (!File.Exists(f)) return "?";
+                foreach (string l in File.ReadAllText(f, Encoding.UTF8).Replace("\r", "").Split('\n'))
+                    if (l.Trim().Length > 0) return l.Trim();
+            }
+            catch (Exception) { }
+            return "?";
+        }
+
+        public static string CurrentVersion { get { return AppVersion(Finder.AppDir); } }
+
+        // for User-Agent headers: no spaces
+        public static string UaVersion() { return CurrentVersion.Replace(" ", ""); }
         public static readonly string[] Repos = { "Stalker_GAMMA", "gamma_large_files_v2", "teivaz_anomaly_gunslinger" };
         // only for old format=1 packs: they have no mod list inside
         public static readonly string[] ModNames = { "xrRazom Co-op", "Faction-Based Voiced Actor", "Discord RPC", "GAMMA Coop - Silent Inspect Voice" };
@@ -145,7 +168,7 @@ namespace GammaCoop
         static PackInfo InfoFrom(string zipPath, Dictionary<string, object> d)
         {
             PackInfo p = new PackInfo();
-            p.Path = zipPath; p.Build = Str(d, "build"); p.Xrrazom = Str(d, "xrrazom"); p.Created = Str(d, "created");
+            p.Path = zipPath; p.Build = Str(d, "build"); p.Xrrazom = Str(d, "xrrazom"); p.Created = Str(d, "created"); p.AppVersion = Str(d, "appVersion");
             p.HasKeybinds = Str(d, "hasKeybinds").ToLowerInvariant() == "true";
             p.BuildId = Str(d, "buildId"); p.Source = Str(d, "sourceComputer"); p.Profile = Str(d, "profile");
             int.TryParse(Str(d, "format"), NumberStyles.Integer, CultureInfo.InvariantCulture, out p.Format);
@@ -1457,18 +1480,26 @@ namespace GammaCoop
             System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(csc, args);
             psi.UseShellExecute = false; psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
-            log("Сборка лаунчера: csc " + args);
             string outp; int code;
-            using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+            // the installer version is baked into the exe as a constant, so it knows its version even without the files
+            string verSrc = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "gamma_coop_ver_" + Guid.NewGuid().ToString("N") + ".cs");
+            try
             {
-                string er = null;
-                System.Threading.Thread t = new System.Threading.Thread(delegate () { er = p.StandardError.ReadToEnd(); });
-                t.Start();
-                outp = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(); t.Join();
-                outp += er;
-                code = p.ExitCode;
+                File.WriteAllText(verSrc, "static class AppInfo { public const string Version = \"" + AppVersion(appDir).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"; }\r\n", new UTF8Encoding(false));
+                psi.Arguments = args + " " + Quote(verSrc);
+                log("Сборка лаунчера: csc " + psi.Arguments);
+                using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+                {
+                    string er = null;
+                    System.Threading.Thread t = new System.Threading.Thread(delegate () { er = p.StandardError.ReadToEnd(); });
+                    t.Start();
+                    outp = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(); t.Join();
+                    outp += er;
+                    code = p.ExitCode;
+                }
             }
+            finally { try { File.Delete(verSrc); } catch (Exception) { } }
             log("csc: код " + code + "\n" + outp);
             output = outp;
             return code == 0;
@@ -1757,6 +1788,8 @@ namespace GammaCoop
                     man["profile"] = profile;
                     if (hasKeys) man["hasKeybinds"] = true;
                     if (appHash != null) man["appHash"] = appHash;
+                    string appVer = AppVersion(appDir ?? Finder.AppDir);
+                    if (appVer != "?") man["appVersion"] = appVer;
                     man["mods"] = new List<object>(mods.ToArray());
                     Dictionary<string, object> g = new Dictionary<string, object>();
                     foreach (KeyValuePair<string, string> kv in commits) g[kv.Key] = kv.Value;

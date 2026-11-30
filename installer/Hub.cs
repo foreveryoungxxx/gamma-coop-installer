@@ -533,7 +533,7 @@ namespace GammaCoop
         {
             PackInfo p = new PackInfo();
             p.Path = @"C:\Users\Player\Downloads\GAMMA_Coop_build_20261126-1405.zip";
-            p.Build = Coop.BuildName; p.Created = "2026-11-26T09:05:00Z"; p.CreatedUtc = new DateTime(2026, 11, 26, 9, 5, 0, DateTimeKind.Utc);
+            p.Build = Coop.BuildName; p.AppVersion = Coop.CurrentVersion; p.Created = "2026-11-26T09:05:00Z"; p.CreatedUtc = new DateTime(2026, 11, 26, 9, 5, 0, DateTimeKind.Utc);
             p.BuildId = "3fa91c07be42"; p.Source = "HOST-PC"; p.Format = 2; p.HasKeybinds = true; p.Size = 214748364; p.Where = "Загрузки";
             p.Mods.AddRange(new string[] { "xrRazom Co-op", "Faction-Based Voiced Actor", "Discord RPC", "GAMMA Coop - Silent Inspect Voice", "xrRazom - Saiga M2 world position fix" });
             p.Gamma["Stalker_GAMMA"] = "ab0f743af42a3b3b0b0ee853b3676f5189f7f0d0";
@@ -787,6 +787,7 @@ namespace GammaCoop
         {
             string s = p.When + " · с " + (p.Source.Length > 0 ? p.Source : "?") + " · модов " + p.Mods.Count + " · " + p.Where;
             if (curId.Length > 0 && string.Equals(curId, p.BuildId, StringComparison.OrdinalIgnoreCase)) s += " · уже стоит ✓";
+            if (p.AppVersion.Length > 0) s += " · установщик хоста " + p.AppVersion + (p.AppVersion != Coop.CurrentVersion ? " (у тебя " + Coop.CurrentVersion + ")" : "");
             return s;
         }
 
@@ -838,6 +839,7 @@ namespace GammaCoop
                     d.Add(x.Path);
                     d.Add("Моды: " + string.Join(", ", x.Mods.ToArray()));
                     d.Add("id " + (x.BuildId.Length > 0 ? x.BuildId : "(старый формат)") + " · " + Mb(x.Size) + " МБ");
+                    if (x.AppVersion.Length > 0) d.Add("Установщик хоста: " + x.AppVersion + " · твой: " + Coop.CurrentVersion);
                     return d;
                 };
                 p.OnEnter = delegate (int i) { VerifyBuild(r, list[i]); };

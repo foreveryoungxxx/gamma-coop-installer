@@ -257,7 +257,7 @@ namespace GammaCoop
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "GammaCoopInstaller/0.95";
+            req.UserAgent = "GammaCoopInstaller/" + Coop.UaVersion();
             req.Accept = "application/vnd.github+json";
             req.Timeout = 60000; req.ReadWriteTimeout = 60000;
             using (WebResponse resp = req.GetResponse())

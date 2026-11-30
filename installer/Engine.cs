@@ -662,7 +662,7 @@ namespace GammaCoop
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "GammaCoopInstaller/0.95";
+            req.UserAgent = "GammaCoopInstaller/" + Coop.UaVersion();
             req.Timeout = 30000; req.ReadWriteTimeout = 30000;
             using (WebResponse resp = req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -1125,9 +1125,12 @@ namespace GammaCoop
             {
                 string zip = PackPath ?? (applied != null ? applied.Path : null);
                 if (zip == null) return;
+                string oldVer = Coop.AppVersion(appDir);
                 int r = Coop.UpdateApp(zip, appDir, root, Path.Combine(root, "GAMMA Coop.exe"), 10, log);
-                if (r == 1) lock (L) { Note = "Лаунчер обновлён до версии сборки хоста."; }
-                else if (r == 2) lock (L) { Note = "Приложение обновлено, но ярлык «GAMMA Coop» ещё занят — он обновится при следующей загрузке сборки."; }
+                string newVer = Coop.AppVersion(appDir);
+                string upd = (r == 1 || r == 2) && newVer != oldVer ? " Установщик обновлён: " + oldVer + " → " + newVer + "." : "";
+                if (r == 1) lock (L) { Note = "Лаунчер обновлён до версии сборки хоста." + upd; }
+                else if (r == 2) lock (L) { Note = "Приложение обновлено, но ярлык «GAMMA Coop» ещё занят — он обновится при следующей загрузке сборки." + upd; }
             }
             catch (Exception e) { log("Обновление приложения из сборки: " + e.Message); }
         }

@@ -1,7 +1,7 @@
 ВАЖНО: скачивай установщик только из официального источника (https://github.com/foreveryoungxxx/gamma-coop-installer).
 Автор не отвечает за изменённые копии и файлы со сторонних сайтов. Подробно: DISCLAIMER.txt
 
-GAMMA Coop 0.95 - установщик S.T.A.L.K.E.R. G.A.M.M.A. + кооп xrRazom (ШАГ 1 из 2)
+GAMMA Coop (версия установщика - в installer\version.txt) - установщик S.T.A.L.K.E.R. G.A.M.M.A. 0.9.5 + кооп xrRazom (ШАГ 1 из 2)
 
 Запуск: двойной клик по "GAMMA Coop.bat".
 
