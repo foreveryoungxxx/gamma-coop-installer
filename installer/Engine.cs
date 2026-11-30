@@ -561,6 +561,7 @@ namespace GammaCoop
                 if (!Repair && PgIs("shortcut")) SkipStage("shortcut", 9);
                 else if (RepairZip != null) SetSt(9, "skip");
                 else if (!RunStage("shortcut", StageShortcut)) return;
+                Coop.EnsureVoiceFirewall(root, Sim, log);
                 if (Repair || Load || Update) RunIntegrity();
                 if (abort != null) return;
                 Finish();

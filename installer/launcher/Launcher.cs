@@ -654,6 +654,7 @@ static class Launcher
             bool gameNow = GameRunning();
             if (!MoRunning()) StartMo(mo, gammaDir);
             StartDotifyBridge();
+            StartCoopVoice();
             if (!gameNow) StartSyncCheck();
             Loop();
         }
@@ -774,6 +775,50 @@ static class Launcher
             Log("started DotifyBridge");
         }
         catch (Exception e) { Log("cannot start DotifyBridge: " + e.Message); }
+    }
+
+    // the optional "GAMMA Coop - Proximity Voice" mod ships a voice-chat helper (UDP 27016); single-instance itself. The firewall rule is made by the hub (admin), never here
+    static void StartCoopVoice()
+    {
+        try
+        {
+            string exe = Path.Combine(root, @"GAMMA\mods\GAMMA Coop - Proximity Voice\voice\CoopVoice.exe");
+            if (!File.Exists(exe)) return;
+            if (!ModOn("GAMMA Coop - Proximity Voice")) return;
+            ProcessStartInfo psi = new ProcessStartInfo(exe, "\"" + root + "\"");
+            psi.WorkingDirectory = Path.GetDirectoryName(exe);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            Process.Start(psi);
+            Log("started CoopVoice");
+        }
+        catch (Exception e) { Log("cannot start CoopVoice: " + e.Message); }
+    }
+
+    // true when the mod is enabled in the profile the game runs with
+    static bool ModOn(string mod)
+    {
+        try
+        {
+            string gammaDir = Path.Combine(root, "GAMMA");
+            string prof = null;
+            string ini = Path.Combine(gammaDir, "ModOrganizer.ini");
+            if (File.Exists(ini))
+                foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
+                {
+                    if (!line.StartsWith("selected_profile=", StringComparison.OrdinalIgnoreCase)) continue;
+                    string v = line.Substring(17).Trim();
+                    if (v.StartsWith("@ByteArray(") && v.EndsWith(")")) v = v.Substring(11, v.Length - 12);
+                    prof = v;
+                }
+            if (string.IsNullOrEmpty(prof)) prof = PlayProfile(gammaDir);
+            string ml = prof != null ? Path.Combine(gammaDir, @"profiles\" + prof + @"\modlist.txt") : null;
+            if (ml != null && File.Exists(ml))
+                foreach (string line in File.ReadAllLines(ml, Encoding.UTF8))
+                    if (line.Trim() == "+" + mod) return true;
+        }
+        catch (Exception) { }
+        return false;
     }
 
     static void StartMo(string mo, string dir)

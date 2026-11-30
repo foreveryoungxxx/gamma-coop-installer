@@ -579,5 +579,52 @@ namespace GammaCoop
             t.Push(true);
             return new string[] { outZip, new FileInfo(outZip).Length.ToString(CultureInfo.InvariantCulture), string.Join("; ", notes.ToArray()) };
         }
+
+        // ------------------------------------------------------------ firewall rule for the proximity voice helper (UDP 27016)
+        public const string VoiceFwRule = "GAMMA Coop Voice";
+        public static readonly List<string> SimFwCommands = new List<string>();   // -Simulate: the netsh commands that would have run
+        static readonly object fwLock = new object();
+
+        public static string VoiceExe(string root) { return System.IO.Path.Combine(root, @"GAMMA\mods\GAMMA Coop - Proximity Voice\voice\CoopVoice.exe"); }
+
+        public static string VoiceFwAddArgs(string exe)
+        {
+            return "advfirewall firewall add rule name=\"" + VoiceFwRule + "\" dir=in action=allow program=\"" + exe + "\" protocol=udp enable=yes profile=any";
+        }
+
+        static int Netsh(string args, out string output)
+        {
+            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("netsh.exe", args);
+            psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
+            try { psi.StandardOutputEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage); } catch (Exception) { }
+            using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+            {
+                output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+        }
+
+        // inbound UDP 27016 for CoopVoice.exe; only when the exe exists; idempotent (rule already points at this exe = nothing to do). Needs admin (the hub has it). Never throws.
+        public static void EnsureVoiceFirewall(string root, bool sim, Action<string> log)
+        {
+            try
+            {
+                string exe = VoiceExe(root);
+                if (!File.Exists(exe)) return;
+                string add = VoiceFwAddArgs(exe);
+                lock (fwLock)
+                {
+                    if (sim) { SimFwCommands.Add("netsh " + add); log("Голосовой чат: (симуляция) netsh " + add); return; }
+                    string o;
+                    int c = Netsh("advfirewall firewall show rule name=\"" + VoiceFwRule + "\" verbose", out o);
+                    if (c == 0 && o.IndexOf(exe, StringComparison.OrdinalIgnoreCase) >= 0) { log("Голосовой чат: правило брандмауэра уже есть"); return; }
+                    if (c == 0) Netsh("advfirewall firewall delete rule name=\"" + VoiceFwRule + "\"", out o);
+                    c = Netsh(add, out o);
+                    log("Голосовой чат: правило брандмауэра, код " + c + (c != 0 ? " " + o.Trim() : ""));
+                }
+            }
+            catch (Exception e) { log("Голосовой чат: брандмауэр: " + e.Message); }
+        }
     }
 }

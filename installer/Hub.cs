@@ -149,6 +149,7 @@ namespace GammaCoop
                 Log("Вылеты: сохранено " + n + (n > 0 ? ", " + last : ""));
                 if (n > 0) SetMsg("Сохранено вылетов: " + n + " — смотри [L]", CWarn, 8);
                 StartSyncNotice(r);
+                StartVoiceFw(r);
             }
             catch (Exception e) { Log("Вылеты: " + e.Message); }
         }
@@ -160,6 +161,15 @@ namespace GammaCoop
         {
             if (syncJobs) { ShowSync(SyncCheck.Run(r)); return; }
             Thread th = new Thread(delegate () { syncRes = SyncCheck.Run(r); });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        // the firewall rule for the proximity voice helper, in the background (the hub runs as admin)
+        void StartVoiceFw(string r)
+        {
+            if (syncJobs) { Coop.EnsureVoiceFirewall(r, simulate, Log); return; }
+            Thread th = new Thread(delegate () { Coop.EnsureVoiceFirewall(r, simulate, Log); });
             th.IsBackground = true;
             th.Start();
         }
@@ -2193,6 +2203,28 @@ namespace GammaCoop
             finally { simCrashRoot = null; crashChecked.Clear(); try { Directory.Delete(syncTmp, true); } catch (Exception) { } }
             screen = 3; pg = null; msg = null;
 
+            // the voice firewall rule on hub open: skipped without the exe, built correctly with it
+            string fwOk = "no";
+            string fwTmp = Path.Combine(Path.GetTempPath(), "gc_hubfw_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(fwTmp);
+                simCrashRoot = fwTmp;
+                Coop.SimFwCommands.Clear(); crashChecked.Clear();
+                CrashCheck();
+                bool skipped = Coop.SimFwCommands.Count == 0;
+                string vexe = Coop.VoiceExe(fwTmp);
+                Directory.CreateDirectory(Path.GetDirectoryName(vexe));
+                File.WriteAllText(vexe, "x");
+                crashChecked.Clear();
+                CrashCheck();
+                string want = "netsh advfirewall firewall add rule name=\"GAMMA Coop Voice\" dir=in action=allow program=\"" + vexe + "\" protocol=udp enable=yes profile=any";
+                fwOk = (skipped && Coop.SimFwCommands.Count == 1 && Coop.SimFwCommands[0] == want).ToString();
+            }
+            catch (Exception ex) { fwOk = "ошибка " + ex.Message; }
+            finally { simCrashRoot = null; crashChecked.Clear(); Coop.SimFwCommands.Clear(); try { Directory.Delete(fwTmp, true); } catch (Exception) { } }
+            screen = 3; pg = null; msg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -2208,7 +2240,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }
