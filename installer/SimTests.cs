@@ -844,7 +844,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys, gfx, crash, prof, sync, appUpd;
+            string gitBase, keys, gfx, crash, prof, sync, appUpd, fileApply, fastBuild;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -858,10 +858,12 @@ namespace GammaCoop
                 try { prof = TestProfileRename(tmp); } catch (Exception e) { prof = TFail("исключение " + e); }
                 try { sync = TestSyncCheck(tmp); } catch (Exception e) { sync = TFail("исключение " + e); }
                 try { appUpd = TestAppUpdate(tmp); } catch (Exception e) { appUpd = TFail("исключение " + e); }
+                try { fileApply = TestFileApply(tmp); } catch (Exception e) { fileApply = TFail("исключение " + e); }
+                try { fastBuild = TestFastBuild(tmp); } catch (Exception e) { fastBuild = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\",\"appUpdate\":\"" + Esc(appUpd) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\",\"appUpdate\":\"" + Esc(appUpd) + "\",\"fileApply\":\"" + Esc(fileApply) + "\",\"fastBuild\":\"" + Esc(fastBuild) + "\"}";
         }
 
         // a game folder + a build zip made from it (manifest.json + files.manifest) and installed.json with the same buildId
@@ -953,6 +955,247 @@ namespace GammaCoop
             if (!r.NoReference || r.Error.Length > 0) return TFail("нет сборки: " + r.Error);
             if (SyncCheck.Run(Path.Combine(tmp, "no-such-folder")).Role != "") return TFail("нет папки");
             return "OK";
+        }
+
+        // a light zip = the full zip minus some files + omitted.txt
+        static void MakeLight(string full, string light, string[] drop)
+        {
+            if (File.Exists(light)) File.Delete(light);
+            using (ZipArchive src = ZipFile.OpenRead(full))
+            using (ZipArchive dst = ZipFile.Open(light, ZipArchiveMode.Create))
+            {
+                foreach (ZipArchiveEntry e in src.Entries)
+                {
+                    if (Array.IndexOf(drop, e.FullName) >= 0) continue;
+                    ZipArchiveEntry n = dst.CreateEntry(e.FullName);
+                    n.LastWriteTime = e.LastWriteTime;
+                    using (Stream a = e.Open())
+                    using (Stream b = n.Open()) a.CopyTo(b);
+                }
+                using (StreamWriter w = new StreamWriter(dst.CreateEntry("omitted.txt").Open(), new UTF8Encoding(false))) w.Write(string.Join("\n", drop) + "\n");
+            }
+        }
+
+        static int CountFiles(string dir) { return Directory.Exists(dir) ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length : 0; }
+
+        // applying a build file by file: same files stay, only differing ones are written (old ones go to the backup), extra ones go to the backup,
+        // noise (meta.ini, *.log) is left alone; light zips (omitted.txt) are accepted only when the omitted files already match
+        string TestFileApply(string tmp)
+        {
+            Action<string> nolog = delegate (string s) { };
+            Action<double, string> noprog = delegate (double f, string w) { };
+            Func<bool> never = delegate () { return false; };
+            string pass = Path.Combine(tmp, @"fa\passport");
+            WF(pass, "modlist.stock.txt", "+Stock\r\n");
+            WF(pass, "passport.json", "{\"repos\":{}}");
+            string host = Path.Combine(tmp, @"fa\host"), fr = Path.Combine(tmp, @"fa\friend");
+            MakeTree(host);
+            foreach (string b in Coop.BinFiles) WF(host, @"ANOMALY\bin\" + b, "x");
+            WF(host, @"ANOMALY\gamedata\configs\g.ltx", "[g]\r\n");
+            WF(host, @"GAMMA\mods\ModA\voice\voice.log", "runtime log");
+            string zip1 = Path.Combine(tmp, @"fa\out\one.zip"), zip2 = Path.Combine(tmp, @"fa\out\two.zip"), light = Path.Combine(tmp, @"fa\out\two_light.zip");
+            Coop.Build(host, zip1, nolog, pass, null, null, null, null);
+
+            // 6: no logs in the build, sync fields in the manifest
+            string man;
+            using (ZipArchive z = ZipFile.OpenRead(zip1))
+            {
+                foreach (ZipArchiveEntry e in z.Entries) if (e.FullName.StartsWith("mods/") && e.FullName.EndsWith(".log")) return TFail("в сборке есть лог " + e.FullName);
+                if (z.GetEntry("mods/ModA/meta.ini") == null) return TFail("в сборке нет meta.ini мода");
+                using (StreamReader sr = new StreamReader(z.GetEntry("manifest.json").Open())) man = sr.ReadToEnd();
+            }
+            if (!man.Contains("\"syncPort\":27070") || !man.Contains("\"hostAddresses\":[")) return TFail("в manifest.json нет syncPort / hostAddresses");
+
+            // 1: full build onto an empty game
+            Directory.CreateDirectory(fr);
+            string anomaly = Path.Combine(fr, "ANOMALY"), gamma = Path.Combine(fr, "GAMMA");
+            PackPlan p1 = Coop.Verify(zip1, anomaly, gamma, nolog, noprog, never);
+            if (p1 == null || p1.Omitted.Count != 0) return TFail("полная сборка не прошла проверку");
+            Coop.Apply(zip1, p1, anomaly, gamma, fr, nolog, noprog, never);
+            int nWant = 0;
+            foreach (string p in p1.Paths)
+            {
+                if (!p.StartsWith("mods/") && !p.StartsWith("anomaly/")) continue;
+                nWant++;
+                string f = p.StartsWith("mods/") ? Path.Combine(gamma, @"mods\" + p.Substring(5).Replace('/', '\\')) : Path.Combine(anomaly, p.Substring(8).Replace('/', '\\'));
+                if (!File.Exists(f)) return TFail("не записан " + p);
+            }
+            if (nWant < 10) return TFail("в сборке мало файлов: " + nWant);
+
+            // 2: the same build again: nothing is written, no backup folder
+            DateTime old = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+            foreach (string f in Directory.GetFiles(fr, "*", SearchOption.AllDirectories)) if (f.IndexOf(@"\GAMMA Coop\", StringComparison.OrdinalIgnoreCase) < 0) File.SetLastWriteTimeUtc(f, old);
+            List<string> lg = new List<string>();
+            Action<string> cap = delegate (string s) { lg.Add(s); };
+            PackPlan p1b = Coop.Verify(zip1, anomaly, gamma, nolog, noprog, never);
+            Coop.Apply(zip1, p1b, anomaly, gamma, fr, cap, noprog, never);
+            foreach (string f in Directory.GetFiles(fr, "*", SearchOption.AllDirectories))
+                if (f.IndexOf(@"\GAMMA Coop\", StringComparison.OrdinalIgnoreCase) < 0 && File.GetLastWriteTimeUtc(f) != old) return TFail("повторное применение переписало " + f);
+            if (Directory.Exists(Path.Combine(fr, @"GAMMA Coop\backup"))) return TFail("повторное применение создало резерв");
+            if (!lg.Exists(delegate (string s) { return s.StartsWith("Файлы: совпало " + nWant + " (не трогал), заменено 0, добавлено 0, убрано лишних 0"); })) return TFail("строка итога: " + string.Join(" | ", lg.ToArray()));
+
+            // 3: a light zip of a newer build: one changed file, others omitted (they match locally)
+            WF(host, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=NEW\r\n");
+            Coop.Build(host, zip2, nolog, pass, null, null, null, null);
+            string[] drop = new string[] { "mods/ModB/gamedata/textures/big.dds", "mods/ModC/gamedata/c.ltx", "anomaly/gamedata/configs/g.ltx" };
+            MakeLight(zip2, light, drop);
+            string cc = Path.Combine(gamma, @"mods\ModC\gamedata\c.ltx");
+            string ccText = File.ReadAllText(cc);
+            // 4: an omitted file differs locally: refused
+            WF(fr, @"GAMMA\mods\ModC\gamedata\c.ltx", "[c]\r\nv=LOCAL\r\n");
+            try { Coop.Verify(light, anomaly, gamma, nolog, noprog, never); return TFail("лёгкая сборка с чужим файлом принята"); }
+            catch (Exception e) { if (!e.Message.Contains("Нужна полная сборка") || !e.Message.Contains("mods/ModC/gamedata/c.ltx")) return TFail("не то сообщение: " + e.Message); }
+            File.WriteAllText(cc, ccText, new UTF8Encoding(false));
+            PackPlan p3 = Coop.Verify(light, anomaly, gamma, nolog, noprog, never);
+            if (p3 == null || p3.Omitted.Count != 3) return TFail("лёгкая сборка: пропущено " + (p3 == null ? -1 : p3.Omitted.Count));
+            Coop.Apply(light, p3, anomaly, gamma, fr, nolog, noprog, never);
+            if (File.ReadAllText(Path.Combine(gamma, @"mods\ModD\gamedata\d.ltx")) != "value=NEW\r\n") return TFail("изменённый файл не заменён");
+            string bdir = null;
+            foreach (string bd in Directory.GetDirectories(Path.Combine(fr, @"GAMMA Coop\backup"))) bdir = bd;
+            if (bdir == null || File.ReadAllText(Path.Combine(bdir, @"GAMMA\mods\ModD\gamedata\d.ltx")) != "value=AAAA\r\n") return TFail("старый файл не в резерве");
+            if (CountFiles(bdir) != 1) return TFail("в резерве " + CountFiles(bdir) + " файлов вместо 1");
+            if (File.GetLastWriteTimeUtc(Path.Combine(gamma, @"mods\ModB\gamedata\textures\big.dds")) != old) return TFail("пропущенный файл тронут");
+
+            // 5: extra file -> backup; noise (meta.ini, *.log) untouched; a path longer than 300 chars is seen
+            WF(fr, @"GAMMA\mods\ModA\extra.txt", "extra");
+            WF(fr, @"GAMMA\mods\ModA\meta.ini", "[General]\r\nmodid=99\r\n");
+            string deep = Path.Combine(gamma, @"mods\ModA\gamedata");
+            for (int i = 0; i < 6; i++) deep = Path.Combine(deep, new string((char)('a' + i), 45));
+            string deepFile = Path.Combine(deep, "deep.txt");
+            bool longOk = false;
+            try { Directory.CreateDirectory(deep); File.WriteAllText(deepFile, "deep"); longOk = deepFile.Length > 300; } catch (Exception) { }
+            Directory.CreateDirectory(Path.Combine(gamma, @"mods\ModA\voice"));
+            File.WriteAllText(Path.Combine(gamma, @"mods\ModA\voice\voice.log"), "mine");
+            lg.Clear();
+            PackPlan p5 = Coop.Verify(zip2, anomaly, gamma, nolog, noprog, never);
+            Coop.Apply(zip2, p5, anomaly, gamma, fr, cap, noprog, never);
+            if (File.Exists(Path.Combine(gamma, @"mods\ModA\extra.txt"))) return TFail("лишний файл остался");
+            string b2 = null;
+            foreach (string bd in Directory.GetDirectories(Path.Combine(fr, @"GAMMA Coop\backup"))) if (File.Exists(Path.Combine(bd, @"GAMMA\mods\ModA\extra.txt"))) b2 = bd;
+            if (b2 == null) return TFail("лишний файл не в резерве");
+            if (File.ReadAllText(Path.Combine(gamma, @"mods\ModA\meta.ini")) != "[General]\r\nmodid=99\r\n") return TFail("meta.ini тронут");
+            if (File.ReadAllText(Path.Combine(gamma, @"mods\ModA\voice\voice.log")) != "mine" || File.Exists(Path.Combine(b2, @"GAMMA\mods\ModA\voice\voice.log"))) return TFail("лог тронут");
+            if (longOk && (File.Exists(deepFile) || !File.Exists(Path.Combine(b2, deepFile.Substring(fr.Length + 1))))) return TFail("файл с длинным путём не замечен");
+            if (!lg.Exists(delegate (string s) { return s.StartsWith("Файлы: совпало ") && s.Contains("убрано лишних " + (longOk ? 2 : 1)); })) return TFail("строка итога 5: " + string.Join(" | ", lg.ToArray()));
+            return "OK" + (longOk ? "" : " (длинный путь не создался, не проверен)");
+        }
+
+        // fast build: unchanged files are copied from the previous zip (last_saved_build.txt) without deflating; every zip stays readable and verifiable
+        static string FbCheckZip(string zip, int expectCount)
+        {
+            using (ZipArchive z = ZipFile.OpenRead(zip))
+            {
+                string json;
+                using (StreamReader sr = new StreamReader(z.GetEntry("manifest.json").Open(), Encoding.UTF8)) json = sr.ReadToEnd();
+                System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                Dictionary<string, object> m = js.Deserialize<Dictionary<string, object>>(json);
+                System.Collections.ArrayList files = (System.Collections.ArrayList)m["files"];
+                if (expectCount >= 0 && files.Count != expectCount) return "в манифесте " + files.Count + " файлов вместо " + expectCount;
+                foreach (object o in files)
+                {
+                    Dictionary<string, object> f = (Dictionary<string, object>)o;
+                    ZipArchiveEntry e = z.GetEntry((string)f["path"]);
+                    if (e == null) return "нет записи " + f["path"];
+                    using (Stream s = e.Open())
+                    using (SHA256 h = SHA256.Create())
+                    {
+                        string sha = BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+                        if (sha != (string)f["sha256"] || e.Length != Convert.ToInt64(f["size"])) return "не совпал хэш / размер у " + f["path"];
+                    }
+                }
+            }
+            return null;
+        }
+
+        string TestFastBuild(string tmp)
+        {
+            List<string> lg = new List<string>();
+            Action<string> cap = delegate (string s) { lg.Add(s); };
+            Action<double, string> noprog = delegate (double f, string w) { };
+            Func<bool> never = delegate () { return false; };
+            string pass = Path.Combine(tmp, @"fb\passport");
+            WF(pass, "modlist.stock.txt", "+Stock\r\n");
+            WF(pass, "passport.json", "{\"repos\":{}}");
+            string host = Path.Combine(tmp, @"fb\host"), fr = Path.Combine(tmp, @"fb\friend"), outDir = Path.Combine(tmp, @"fb\out");
+            MakeTree(host);
+            foreach (string b in Coop.BinFiles) WF(host, @"ANOMALY\bin\" + b, "x");
+            WF(host, @"ANOMALY\gamedata\configs\g.ltx", "[g]\r\n");
+            WF(host, @"GAMMA\mods\ModA\gamedata\configs\тест.ltx", "[t]\r\n");
+            WF(host, @"GAMMA\mods\ModA\empty.txt", "");
+            string last = Path.Combine(host, @"GAMMA Coop\last_saved_build.txt");
+            string zA = Path.Combine(outDir, "a.zip"), zB = Path.Combine(outDir, "b.zip"), zC = Path.Combine(outDir, "c.zip"), zD = Path.Combine(outDir, "d.zip"), zE = Path.Combine(outDir, "e.zip"), zF = Path.Combine(outDir, "f.zip");
+            Directory.CreateDirectory(fr);
+            string anomaly = Path.Combine(fr, "ANOMALY"), gamma = Path.Combine(fr, "GAMMA");
+            string err;
+
+            // 1: no previous build: everything fresh, every entry readable
+            string[] ra = Coop.Build(host, zA, cap, pass, null, null, null, null).Split('|');
+            int n = int.Parse(ra[0]);
+            if ((err = FbCheckZip(zA, n)) != null) return TFail("сборка A: " + err);
+            if (!lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: 0 файлов") && s.Contains("сжато заново: " + n + " файлов"); })) return TFail("итог A: " + string.Join(" | ", lg.ToArray()));
+            string idA = ReadBuildId(zA);
+
+            // 2: the same files: all taken from the previous build, same buildId
+            WF(host, @"GAMMA Coop\last_saved_build.txt", zA);
+            lg.Clear();
+            Coop.Build(host, zB, cap, pass, null, null, null, null);
+            if (ReadBuildId(zB) != idA) return TFail("buildId изменился без изменений файлов");
+            if (!lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: " + n + " файлов") && s.Contains("сжато заново: 0 файлов"); })) return TFail("итог B: " + string.Join(" | ", lg.ToArray()));
+            if ((err = FbCheckZip(zB, n)) != null) return TFail("сборка B: " + err);
+            if (Coop.Verify(zB, anomaly, gamma, cap, noprog, never) == null) return TFail("Verify не принял B");
+
+            // 3: one mod file changed (same size, newer time): only it is deflated again
+            string dl = Path.Combine(host, @"GAMMA\mods\ModD\gamedata\d.ltx");
+            File.WriteAllText(dl, "value=BBBB\r\n", new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(dl, DateTime.UtcNow.AddMinutes(5));
+            WF(host, @"GAMMA Coop\last_saved_build.txt", zB);
+            lg.Clear();
+            Coop.Build(host, zC, cap, pass, null, null, null, null);
+            if (!lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: " + (n - 1) + " файлов") && s.Contains("сжато заново: 1 файлов"); })) return TFail("итог C: " + string.Join(" | ", lg.ToArray()));
+            if ((err = FbCheckZip(zC, n)) != null) return TFail("сборка C: " + err);
+            if (Coop.Verify(zC, anomaly, gamma, cap, noprog, never) == null) return TFail("Verify не принял C");
+            using (ZipArchive z = ZipFile.OpenRead(zC))
+            using (StreamReader sr = new StreamReader(z.GetEntry("mods/ModD/gamedata/d.ltx").Open())) if (sr.ReadToEnd() != "value=BBBB\r\n") return TFail("в C старое содержимое файла");
+            if (ReadBuildId(zC) == idA) return TFail("buildId C не изменился");
+
+            // 4: broken / missing previous zip: a full fresh build
+            File.WriteAllText(last, Path.Combine(outDir, "nope.zip"), new UTF8Encoding(false));
+            lg.Clear();
+            Coop.Build(host, zD, cap, pass, null, null, null, null);
+            if ((err = FbCheckZip(zD, n)) != null || !lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: 0 файлов"); })) return TFail("нет прошлой сборки: " + err);
+            File.WriteAllBytes(Path.Combine(outDir, "broken.zip"), new byte[] { 1, 2, 3, 4, 5 });
+            File.WriteAllText(last, Path.Combine(outDir, "broken.zip"), new UTF8Encoding(false));
+            lg.Clear();
+            Coop.Build(host, zD, cap, pass, null, null, null, null);
+            if ((err = FbCheckZip(zD, n)) != null || !lg.Exists(delegate (string s) { return s.StartsWith("Прошлую сборку использовать нельзя"); }) || !lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: 0 файлов"); })) return TFail("битая прошлая сборка: " + err);
+
+            // 5: forced zip64 writer (also copying raw entries and reading its own zip64 directory)
+            FastZipWriter.ForceZip64 = true;
+            try
+            {
+                WF(host, @"GAMMA Coop\last_saved_build.txt", zC);
+                lg.Clear();
+                Coop.Build(host, zE, cap, pass, null, null, null, null);
+                if ((err = FbCheckZip(zE, n)) != null) return TFail("zip64: " + err);
+                if (!lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: " + n + " файлов"); })) return TFail("zip64, итог: " + string.Join(" | ", lg.ToArray()));
+                WF(host, @"GAMMA Coop\last_saved_build.txt", zE);
+                lg.Clear();
+                Coop.Build(host, zF, cap, pass, null, null, null, null);
+                if ((err = FbCheckZip(zF, n)) != null) return TFail("zip64 из zip64: " + err);
+                if (!lg.Exists(delegate (string s) { return s.StartsWith("Из прошлой сборки взято готовым: " + n + " файлов"); })) return TFail("zip64 из zip64, итог: " + string.Join(" | ", lg.ToArray()));
+            }
+            finally { FastZipWriter.ForceZip64 = false; }
+            return "OK";
+        }
+
+        static string ReadBuildId(string zip)
+        {
+            using (ZipArchive z = ZipFile.OpenRead(zip))
+            using (StreamReader sr = new StreamReader(z.GetEntry("manifest.json").Open(), Encoding.UTF8))
+            {
+                System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(sr.ReadToEnd(), "\"buildId\":\"([0-9a-f]+)\"");
+                return m.Success ? m.Groups[1].Value : "";
+            }
         }
 
         // renaming an MO2 profile: folder moves, ModOrganizer.ini and play_profile.txt follow, bad names change nothing

@@ -8,6 +8,10 @@ using System.IO;
 using System.IO.Compression;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -15,6 +19,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Drawing;
 
 static class Launcher
 {
@@ -92,15 +97,19 @@ static class Launcher
         return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
     }
 
+    static readonly object logLock = new object();
+
     static void Log(string s)
     {
         try
         {
+            lock (logLock) {
             string dir = Path.GetDirectoryName(logPath);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
             FileInfo fi = new FileInfo(logPath);
             if (fi.Exists && fi.Length > 200 * 1024) File.Delete(logPath);
             File.AppendAllText(logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + s + "\r\n", Encoding.UTF8);
+            }
         }
         catch (Exception) { }
     }
@@ -569,6 +578,92 @@ static class Launcher
         catch (Exception e) { Log("update check failed: " + e.Message); return false; }
     }
 
+    static void StartSyncServer()
+    {
+        try { SyncServer.Start(root, SyncNet.DefaultPort, Log, false); }
+        catch (Exception e) { Log("sync server failed: " + e.Message); }
+    }
+
+    // true: the update was started (the app takes over, this launcher must exit)
+    static bool UpdateFromHost()
+    {
+        try
+        {
+            string appBat = Path.Combine(root, @"GAMMA Coop\app\GAMMA Coop.bat");
+            if (!File.Exists(appBat) || !File.Exists(Path.Combine(root, @"GAMMA Coop\installed.json")) || SyncNet.IsHost(root)) return false;
+            HostProbe pr = SyncClient.FindHost(root, Log);
+            if (pr == null) { Log("sync: host not reachable"); return false; }
+            if (pr.BuildId == SyncClient.InstalledId(root)) { Log("sync: up to date"); return false; }
+            if (SkippedBuilds(root).Contains(pr.BuildId)) { Log("sync: build " + pr.BuildId + " was skipped"); return false; }
+
+            string created = "?";
+            DateTime dt;
+            if (DateTime.TryParse(pr.Created, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out dt))
+                created = dt.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+            Application.EnableVisualStyles();
+            Form f = new Form();
+            f.Text = "GAMMA Coop"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.ControlBox = false; f.MaximizeBox = false; f.MinimizeBox = false;
+            f.StartPosition = FormStartPosition.CenterScreen; f.TopMost = true; f.ClientSize = new Size(440, 126);
+            Label lbl = new Label();
+            lbl.SetBounds(12, 12, 416, 40);
+            lbl.Text = "Хост обновил сборку (от " + created + ", с компьютера " + (pr.Source.Length > 0 ? pr.Source : "?") + "). Проверяю файлы…";
+            ProgressBar pb = new ProgressBar();
+            pb.SetBounds(12, 58, 416, 20); pb.Minimum = 0; pb.Maximum = 1000;
+            Button cancel = new Button();
+            cancel.SetBounds(348, 90, 80, 26); cancel.Text = "Отмена";
+            f.Controls.Add(lbl); f.Controls.Add(pb); f.Controls.Add(cancel);
+
+            bool cancelled = false;
+            string zip = null;
+            Exception err = null;
+            cancel.Click += delegate (object s, EventArgs a) { cancelled = true; cancel.Enabled = false; lbl.Text = "Отмена…"; };
+            Action<string, double> prog = delegate (string text, double frac)
+            {
+                try
+                {
+                    f.BeginInvoke(new Action(delegate
+                    {
+                        if (cancelled) return;
+                        lbl.Text = text;
+                        pb.Value = Math.Max(0, Math.Min(1000, (int)(frac * 1000)));
+                    }));
+                }
+                catch (Exception) { }
+            };
+            Thread worker = new Thread(delegate ()
+            {
+                try { zip = SyncClient.Download(root, pr, prog, delegate () { return cancelled; }, Log); }
+                catch (Exception e) { err = e; }
+                try { f.BeginInvoke(new Action(f.Close)); } catch (Exception) { }
+            });
+            worker.IsBackground = true;
+            f.Shown += delegate (object s, EventArgs a) { worker.Start(); };
+            f.ShowDialog();
+            worker.Join(5000);
+            f.Dispose();
+
+            if (err != null)
+            {
+                Log("sync: update from host failed: " + err);
+                MessageBox.Show("Не удалось обновиться с компьютера хоста: " + err.Message + ". Запускаю игру на текущей сборке.", "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            if (zip == null) { Log("sync: cancelled by the user"); RememberSkip(pr.BuildId); return false; }
+            ProcessStartInfo psi = new ProcessStartInfo(SyncClient.WriteRequest(root, zip));
+            psi.WorkingDirectory = Path.GetDirectoryName(appBat);
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+            Log("sync: started the app to apply the build " + pr.BuildId);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Log("sync: update from host failed: " + e.Message);
+            try { MessageBox.Show("Не удалось обновиться с компьютера хоста: " + e.Message + ". Запускаю игру на текущей сборке.", "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch (Exception) { }
+            return false;
+        }
+    }
+
     // ---------- main ----------
 
     static int SelfTest()
@@ -591,6 +686,15 @@ static class Launcher
     [STAThread]
     static int Main(string[] args)
     {
+        // long paths: the csc-built exe skips files in folders over ~260 chars otherwise (SyncCheck.Lp adds the \\?\ prefix)
+        try
+        {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+            SyncCheck.LongPaths = true;
+        }
+        catch (Exception) { }
+        if (args.Length > 1 && args[0] == "--synctest") return SyncTest.Run(args[1]);
         try
         {
             root = Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath));
@@ -650,7 +754,8 @@ static class Launcher
             }
             // Shift held while opening the shortcut: the GAMMA Coop hub (builds, keys, graphics...) instead of the game
             if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift && OpenHub()) return 0;
-            if (!MoRunning() && !GameRunning() && OfferUpdate()) return 0;
+            if (!MoRunning() && !GameRunning() && (UpdateFromHost() || OfferUpdate())) return 0;
+            if (SyncNet.IsHost(root)) StartSyncServer();
             if (!GameRunning()) CollectCrashes("start");
             bool gameNow = GameRunning();
             if (!MoRunning()) StartMo(mo, gammaDir);
@@ -929,5 +1034,873 @@ static class Launcher
         try { if (dc.Connected) dc.SetActivity(null); } catch (Exception) { }
         dc.Close();
         Log("nothing running, exit");
+    }
+}
+
+// ---------- network sync: host server + friend client (TCP 27070, minimal HTTP/1.1; see the shared contract) ----------
+
+class ManFile { public string Path = "", Sha = ""; public long Size; }
+
+static class SyncNet
+{
+    public const int DefaultPort = 27070;
+    public static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+    static readonly string[] OmitPrefixes = { "mods/", "anomaly/bin/", "anomaly/gamedata/" };
+
+    // only these parts of a build may be left out of a light zip
+    public static bool Omittable(string p)
+    {
+        foreach (string x in OmitPrefixes) if (p.StartsWith(x, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    public static string Hex(byte[] b)
+    {
+        StringBuilder sb = new StringBuilder();
+        foreach (byte x in b) sb.Append(x.ToString("x2"));
+        return sb.ToString();
+    }
+
+    // manifest path -> local file; null when it is not a game file or the path is unsafe
+    public static string LocalPath(string root, string p)
+    {
+        if (p.Length == 0 || p[0] == '/' || p.IndexOf(':') >= 0 || p.IndexOf('\\') >= 0) return null;
+        foreach (string seg in p.Split('/')) if (seg.Length == 0 || seg == "." || seg == "..") return null;
+        string rel;
+        if (p.StartsWith("mods/", StringComparison.Ordinal)) { rel = @"GAMMA\mods\" + p.Substring(5); }
+        else if (p.StartsWith("anomaly/bin/", StringComparison.Ordinal)) { rel = @"ANOMALY\bin\" + p.Substring(12); }
+        else if (p.StartsWith("anomaly/gamedata/", StringComparison.Ordinal)) { rel = @"ANOMALY\gamedata\" + p.Substring(17); }
+        else return null;
+        return Path.Combine(root, rel.Replace('/', '\\'));
+    }
+
+    public static bool IsHost(string root)
+    {
+        try
+        {
+            string f = SyncCheck.LastSavedFile(root);
+            if (!File.Exists(f)) return false;
+            string zp = File.ReadAllText(f, Encoding.UTF8).Trim();
+            return zp.Length > 0 && File.Exists(zp);
+        }
+        catch (Exception) { return false; }
+    }
+
+    public static string Str(Dictionary<string, object> d, string k)
+    {
+        object o;
+        return d != null && d.TryGetValue(k, out o) && o != null ? o.ToString() : "";
+    }
+
+    public static Dictionary<string, object> ParseManifest(byte[] bytes)
+    {
+        string t = new UTF8Encoding(false).GetString(bytes).TrimStart('﻿');
+        return Js.DeserializeObject(t) as Dictionary<string, object>;
+    }
+
+    public static List<ManFile> Files(Dictionary<string, object> man)
+    {
+        List<ManFile> l = new List<ManFile>();
+        object fo = null;
+        System.Collections.IEnumerable en = man != null && man.TryGetValue("files", out fo) ? fo as System.Collections.IEnumerable : null;
+        if (en == null) return l;
+        foreach (object o in en)
+        {
+            Dictionary<string, object> d = o as Dictionary<string, object>;
+            if (d == null) continue;
+            ManFile f = new ManFile();
+            f.Path = Str(d, "path"); f.Sha = Str(d, "sha256").ToLowerInvariant();
+            long.TryParse(Str(d, "size"), NumberStyles.Integer, CultureInfo.InvariantCulture, out f.Size);
+            if (f.Path.Length > 0) l.Add(f);
+        }
+        return l;
+    }
+
+    public static byte[] ReadZipEntry(string zip, string name)
+    {
+        using (FileStream fs = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (ZipArchive z = new ZipArchive(fs, ZipArchiveMode.Read))
+        {
+            ZipArchiveEntry e = z.GetEntry(name);
+            if (e == null) return null;
+            using (Stream s = e.Open())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                s.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+    }
+
+    // one line (no CR/LF) from a stream; null at the end of the stream
+    public static string ReadLine(Stream s)
+    {
+        StringBuilder sb = new StringBuilder();
+        int b;
+        while ((b = s.ReadByte()) >= 0)
+        {
+            if (b == 10) return sb.ToString();
+            if (b != 13) sb.Append((char)b);
+            if (sb.Length > 8192) throw new IOException("слишком длинная строка");
+        }
+        return sb.Length == 0 ? null : sb.ToString();
+    }
+
+    public static void ReadFully(Stream s, byte[] buf, int n)
+    {
+        int got = 0;
+        while (got < n)
+        {
+            int r = s.Read(buf, got, n - got);
+            if (r <= 0) throw new IOException("соединение закрыто");
+            got += r;
+        }
+    }
+}
+
+class SyncServer
+{
+    class Build
+    {
+        public string Zip = "", BuildId = "", InfoJson = "";
+        public byte[] Manifest;
+        public HashSet<string> PathSet = new HashSet<string>(StringComparer.Ordinal);
+        public long Stamp;
+    }
+
+    readonly string root;
+    readonly Action<string> log;
+    readonly object logLock = new object(), buildLock = new object(), curLock = new object();
+    readonly List<TcpListener> listeners = new List<TcpListener>();
+    Build cur;
+    int active;
+
+    SyncServer(string root, Action<string> log) { this.root = root; this.log = log; }
+
+    void Log(string s) { lock (logLock) log(s); }
+
+    // private (VPN / LAN) IPv4 addresses of the adapters that are Up: 26/8, 25/8, 10/8, 172.16/12, 192.168/16
+    static List<IPAddress> PrivateAddresses()
+    {
+        List<IPAddress> l = new List<IPAddress>();
+        foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up) continue;
+            foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+            {
+                IPAddress a = ua.Address;
+                if (a.AddressFamily != AddressFamily.InterNetwork) continue;
+                byte[] b = a.GetAddressBytes();
+                bool ok = b[0] == 26 || b[0] == 25 || b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168);
+                if (ok && !l.Contains(a)) l.Add(a);
+            }
+        }
+        return l;
+    }
+
+    // loopbackOnly: self-test mode (127.0.0.1 instead of the private addresses)
+    public static SyncServer Start(string root, int port, Action<string> log, bool loopbackOnly)
+    {
+        SyncServer s = new SyncServer(root, log);
+        try
+        {
+            string od = Path.Combine(root, @"GAMMA Coop\outgoing");
+            if (Directory.Exists(od))
+                foreach (string f in Directory.GetFiles(od))
+                    try { if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(f)).TotalHours > 24) File.Delete(f); } catch (Exception) { }
+        }
+        catch (Exception) { }
+        List<IPAddress> addrs = loopbackOnly ? new List<IPAddress>(new IPAddress[] { IPAddress.Loopback }) : PrivateAddresses();
+        StringBuilder ok = new StringBuilder();
+        foreach (IPAddress a in addrs)
+        {
+            try
+            {
+                TcpListener l = new TcpListener(a, port);
+                l.Start();
+                s.listeners.Add(l);
+                if (ok.Length > 0) ok.Append(", ");
+                ok.Append(a.ToString());
+                Thread t = new Thread(delegate () { s.AcceptLoop(l); });
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch (Exception e) { s.Log("sync server: cannot listen on " + a + ":" + port + ": " + e.Message); }
+        }
+        s.Log("sync server: listening on " + (ok.Length > 0 ? ok.ToString() : "(no address)") + " port " + port);
+        return s;
+    }
+
+    public void Stop()
+    {
+        foreach (TcpListener l in listeners) { try { l.Stop(); } catch (Exception) { } }
+    }
+
+    void AcceptLoop(TcpListener l)
+    {
+        while (true)
+        {
+            TcpClient c;
+            try { c = l.AcceptTcpClient(); }
+            catch (Exception) { return; }
+            if (Interlocked.Increment(ref active) > 4)
+            {
+                Interlocked.Decrement(ref active);
+                try { c.Close(); } catch (Exception) { }
+                continue;
+            }
+            Thread t = new Thread(delegate ()
+            {
+                try { Handle(c); }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                    try { c.Close(); } catch (Exception) { }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+    }
+
+    // the host's current build (cached while the zip does not change)
+    Build Current()
+    {
+        lock (curLock)
+        {
+            string lf = SyncCheck.LastSavedFile(root);
+            if (!File.Exists(lf)) throw new Exception("у хоста нет сохранённой сборки");
+            string zp = File.ReadAllText(lf, Encoding.UTF8).Trim();
+            if (zp.Length == 0 || !File.Exists(zp)) throw new Exception("файл сборки не найден");
+            FileInfo fi = new FileInfo(zp);
+            long stamp = fi.LastWriteTimeUtc.Ticks ^ fi.Length;
+            if (cur != null && cur.Zip == zp && cur.Stamp == stamp) return cur;
+            Build b = new Build();
+            b.Zip = zp; b.Stamp = stamp;
+            b.Manifest = SyncNet.ReadZipEntry(zp, "manifest.json");
+            if (b.Manifest == null) throw new Exception("в сборке нет manifest.json");
+            Dictionary<string, object> man = SyncNet.ParseManifest(b.Manifest);
+            b.BuildId = SyncNet.Str(man, "buildId");
+            long bytes = 0;
+            List<ManFile> files = SyncNet.Files(man);
+            foreach (ManFile f in files) { b.PathSet.Add(f.Path); bytes += f.Size; }
+            Dictionary<string, object> info = new Dictionary<string, object>();
+            info["buildId"] = b.BuildId; info["created"] = SyncNet.Str(man, "created"); info["sourceComputer"] = SyncNet.Str(man, "sourceComputer");
+            info["app"] = SyncNet.Str(man, "appVersion"); info["files"] = files.Count; info["bytes"] = bytes;
+            b.InfoJson = SyncNet.Js.Serialize(info);
+            cur = b;
+            return b;
+        }
+    }
+
+    static long Reply(Stream s, int code, string reason, string ctype, byte[] body)
+    {
+        byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 " + code + " " + reason + "\r\nContent-Type: " + ctype + "\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
+        s.Write(head, 0, head.Length);
+        s.Write(body, 0, body.Length);
+        return body.Length;
+    }
+
+    static long Err(Stream s, int code, string reason, string msg)
+    {
+        return Reply(s, code, reason, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(msg));
+    }
+
+    void Handle(TcpClient c)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        string remote = "?", method = "?", path = "?";
+        long sent = 0;
+        NetworkStream ns = null;
+        try
+        {
+            remote = ((IPEndPoint)c.Client.RemoteEndPoint).Address.ToString();
+            c.ReceiveTimeout = 30000; c.SendTimeout = 30000;
+            ns = c.GetStream();
+            Stream rd = new BufferedStream(ns, 8192);
+            string req = SyncNet.ReadLine(rd);
+            if (req == null) return;
+            string[] rp = req.Split(' ');
+            if (rp.Length < 2) { sent = Err(ns, 400, "Bad Request", "bad request"); return; }
+            method = rp[0]; path = rp[1];
+            long clen = 0;
+            string h;
+            int hc = 0;
+            while ((h = SyncNet.ReadLine(rd)) != null && h.Length > 0)
+            {
+                if (++hc > 100) throw new IOException("слишком много заголовков");
+                if (h.StartsWith("content-length:", StringComparison.OrdinalIgnoreCase)) long.TryParse(h.Substring(15).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out clen);
+            }
+            if (clen < 0 || clen > 20L * 1024 * 1024) { sent = Err(ns, 413, "Payload Too Large", "too large"); return; }
+            byte[] body = new byte[clen];
+            if (clen > 0) SyncNet.ReadFully(rd, body, (int)clen);
+
+            if (method == "GET" && path == "/gc/info") sent = Reply(ns, 200, "OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(Current().InfoJson));
+            else if (method == "GET" && path == "/gc/manifest") sent = Reply(ns, 200, "OK", "application/json; charset=utf-8", Current().Manifest);
+            else if (method == "POST" && path == "/gc/light")
+            {
+                Build b = Current();
+                List<string> needed = new List<string>();
+                foreach (string line in Encoding.UTF8.GetString(body).Split('\n'))
+                {
+                    string p = line.Trim('\r');
+                    if (p.Length == 0) continue;
+                    if (!b.PathSet.Contains(p)) { sent = Err(ns, 400, "Bad Request", "path not in manifest: " + p); return; }
+                    needed.Add(p);
+                }
+                sent = SendFile(ns, BuildLight(b, needed));
+            }
+            else sent = Err(ns, 404, "Not Found", "not found");
+        }
+        catch (Exception e)
+        {
+            Log("sync server: " + remote + " " + method + " " + path + " failed: " + e.Message);
+            try { if (ns != null) Err(ns, 500, "Error", e.Message); } catch (Exception) { }
+        }
+        finally
+        {
+            Log("sync server: " + remote + " " + method + " " + path + ", sent " + sent + " bytes, " + sw.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
+        }
+    }
+
+    static long SendFile(Stream ns, string file)
+    {
+        using (FileStream fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: " + fs.Length + "\r\nConnection: close\r\n\r\n");
+            ns.Write(head, 0, head.Length);
+            byte[] buf = new byte[1 << 20];
+            long total = 0;
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0) { ns.Write(buf, 0, n); total += n; }
+            return total;
+        }
+    }
+
+    // the host's build minus the mods/anomaly files the friend does not need; reused when it already exists
+    string BuildLight(Build b, List<string> needed)
+    {
+        needed.Sort(StringComparer.Ordinal);
+        string key;
+        using (SHA1 sh = SHA1.Create()) key = SyncNet.Hex(sh.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n", needed.ToArray())))).Substring(0, 8);
+        string dir = Path.Combine(root, @"GAMMA Coop\outgoing");
+        Directory.CreateDirectory(dir);
+        string outp = Path.Combine(dir, b.BuildId + "_" + key + ".zip");
+        lock (buildLock)
+        {
+            if (File.Exists(outp)) return outp;
+            string tmp = outp + ".tmp";
+            HashSet<string> need = new HashSet<string>(needed, StringComparer.Ordinal);
+            List<string> omitted = new List<string>();
+            try
+            {
+                using (FileStream src = new FileStream(b.Zip, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (ZipArchive zin = new ZipArchive(src, ZipArchiveMode.Read))
+                using (FileStream fo = new FileStream(tmp, FileMode.Create, FileAccess.ReadWrite))
+                using (ZipArchive zo = new ZipArchive(fo, ZipArchiveMode.Create))
+                {
+                    foreach (ZipArchiveEntry e in zin.Entries)
+                    {
+                        string n = e.FullName;
+                        if (n == "omitted.txt") continue;
+                        if (b.PathSet.Contains(n) && SyncNet.Omittable(n) && !need.Contains(n)) { omitted.Add(n); continue; }
+                        ZipArchiveEntry d = zo.CreateEntry(n, CompressionLevel.Fastest);
+                        d.LastWriteTime = e.LastWriteTime;
+                        if (n.EndsWith("/")) continue;
+                        using (Stream i = e.Open())
+                        using (Stream o = d.Open()) i.CopyTo(o, 1 << 20);
+                    }
+                    ZipArchiveEntry om = zo.CreateEntry("omitted.txt", CompressionLevel.Optimal);
+                    byte[] ob = new UTF8Encoding(false).GetBytes(omitted.Count == 0 ? "" : string.Join("\n", omitted.ToArray()) + "\n");
+                    using (Stream o = om.Open()) o.Write(ob, 0, ob.Length);
+                }
+                File.Move(tmp, outp);
+            }
+            catch (Exception)
+            {
+                try { File.Delete(tmp); } catch (Exception) { }
+                throw;
+            }
+            return outp;
+        }
+    }
+}
+
+class HostProbe { public string Host = "", BuildId = "", Created = "", Source = ""; public int Port; }
+
+static class SyncClient
+{
+    public class Resp : IDisposable
+    {
+        public TcpClient C;
+        public Stream S;
+        public int Status;
+        public long Length = -1;
+        public void Dispose() { try { C.Close(); } catch (Exception) { } }
+    }
+
+    // waitMs: how long the host may take before it starts to answer (building a light zip takes a while)
+    public static Resp Request(string host, int port, string method, string path, byte[] body, int connectMs, int waitMs, Func<bool> cancelled)
+    {
+        TcpClient c = new TcpClient();
+        try
+        {
+            IAsyncResult ar = c.BeginConnect(host, port, null, null);
+            if (!ar.AsyncWaitHandle.WaitOne(connectMs)) throw new TimeoutException("нет ответа от " + host);
+            c.EndConnect(ar);
+            c.ReceiveTimeout = 30000; c.SendTimeout = 30000;
+            NetworkStream ns = c.GetStream();
+            byte[] head = Encoding.ASCII.GetBytes(method + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\nContent-Length: " + (body == null ? 0 : body.Length) + "\r\n\r\n");
+            ns.Write(head, 0, head.Length);
+            if (body != null && body.Length > 0) ns.Write(body, 0, body.Length);
+            Stopwatch sw = Stopwatch.StartNew();
+            while (!c.Client.Poll(300000, SelectMode.SelectRead))
+            {
+                if (cancelled != null && cancelled()) throw new OperationCanceledException();
+                if (sw.ElapsedMilliseconds > waitMs) throw new TimeoutException("хост не отвечает");
+            }
+            Resp r = new Resp();
+            r.C = c;
+            r.S = new BufferedStream(ns, 65536);
+            string st = SyncNet.ReadLine(r.S);
+            if (st == null) throw new IOException("пустой ответ хоста");
+            string[] sp = st.Split(' ');
+            if (sp.Length < 2 || !int.TryParse(sp[1], out r.Status)) throw new IOException("непонятный ответ хоста");
+            string h;
+            while ((h = SyncNet.ReadLine(r.S)) != null && h.Length > 0)
+                if (h.StartsWith("content-length:", StringComparison.OrdinalIgnoreCase)) long.TryParse(h.Substring(15).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out r.Length);
+            return r;
+        }
+        catch (Exception) { c.Close(); throw; }
+    }
+
+    // a small body (info / manifest); throws unless 200
+    public static byte[] GetBytes(string host, int port, string path, int connectMs, int waitMs, int totalMs, long max)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        using (Resp r = Request(host, port, "GET", path, null, connectMs, waitMs, null))
+        {
+            if (r.Status != 200) throw new IOException("хост ответил " + r.Status);
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = r.S.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    if (ms.Length > max) throw new IOException("ответ хоста слишком большой");
+                    if (sw.ElapsedMilliseconds > totalMs) throw new TimeoutException("хост отвечает слишком долго");
+                }
+                if (r.Length >= 0 && ms.Length != r.Length) throw new IOException("ответ хоста оборван");
+                return ms.ToArray();
+            }
+        }
+    }
+
+    public static string InstalledId(string root)
+    {
+        try
+        {
+            string ij = Path.Combine(root, @"GAMMA Coop\installed.json");
+            if (!File.Exists(ij)) return "";
+            return SyncNet.Str(SyncNet.Js.DeserializeObject(File.ReadAllText(ij, Encoding.UTF8)) as Dictionary<string, object>, "buildId");
+        }
+        catch (Exception) { return ""; }
+    }
+
+    // {host, port}: the manual "host" of launcher.json first (may be "host:port"), then hostAddresses of the installed build's manifest
+    static List<string[]> Addresses(string root, Action<string> log)
+    {
+        List<string[]> l = new List<string[]>();
+        int port = SyncNet.DefaultPort;
+        try
+        {
+            string f = Path.Combine(root, @"GAMMA Coop\launcher.json");
+            if (File.Exists(f))
+            {
+                string h = SyncNet.Str(SyncNet.Js.DeserializeObject(File.ReadAllText(f, Encoding.UTF8)) as Dictionary<string, object>, "host").Trim();
+                if (h.Length > 0)
+                {
+                    int p = port, k = h.LastIndexOf(':');
+                    if (k > 0 && int.TryParse(h.Substring(k + 1), out p)) h = h.Substring(0, k); else p = port;
+                    l.Add(new string[] { h, p.ToString(CultureInfo.InvariantCulture) });
+                }
+            }
+        }
+        catch (Exception e) { log("sync: launcher.json: " + e.Message); }
+        try
+        {
+            string builds = Path.Combine(root, @"GAMMA Coop\builds");
+            if (Directory.Exists(builds))
+            {
+                string inst = InstalledId(root);
+                List<string> zips = new List<string>(Directory.GetFiles(builds, "*.zip"));
+                zips.Sort(delegate (string a, string b) { return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)); });
+                Dictionary<string, object> pick = null;
+                foreach (string zp in zips)
+                {
+                    byte[] mb;
+                    try { mb = SyncNet.ReadZipEntry(zp, "manifest.json"); } catch (Exception) { continue; }
+                    Dictionary<string, object> man = mb == null ? null : SyncNet.ParseManifest(mb);
+                    if (man == null) continue;
+                    if (pick == null) pick = man;
+                    if (inst.Length > 0 && SyncNet.Str(man, "buildId") == inst) { pick = man; break; }
+                }
+                if (pick != null)
+                {
+                    int sp;
+                    if (!int.TryParse(SyncNet.Str(pick, "syncPort"), out sp) || sp <= 0) sp = SyncNet.DefaultPort;
+                    object ho;
+                    System.Collections.IEnumerable en = pick.TryGetValue("hostAddresses", out ho) ? ho as System.Collections.IEnumerable : null;
+                    if (en != null)
+                        foreach (object a in en)
+                            if (a != null) l.Add(new string[] { a.ToString(), sp.ToString(CultureInfo.InvariantCulture) });
+                }
+            }
+        }
+        catch (Exception e) { log("sync: cannot read host addresses: " + e.Message); }
+        return l;
+    }
+
+    // the first host that answers /gc/info; null = nobody
+    public static HostProbe FindHost(string root, Action<string> log)
+    {
+        foreach (string[] a in Addresses(root, log))
+        {
+            try
+            {
+                byte[] b = GetBytes(a[0], int.Parse(a[1]), "/gc/info", 1500, 5000, 5000, 1 << 20);
+                Dictionary<string, object> d = SyncNet.ParseManifest(b);
+                string id = SyncNet.Str(d, "buildId");
+                if (id.Length == 0) continue;
+                HostProbe p = new HostProbe();
+                p.Host = a[0]; p.Port = int.Parse(a[1]); p.BuildId = id;
+                p.Created = SyncNet.Str(d, "created"); p.Source = SyncNet.Str(d, "sourceComputer");
+                log("sync: host " + a[0] + ":" + a[1] + " answered, build " + id);
+                return p;
+            }
+            catch (Exception e) { log("sync: host " + a[0] + ":" + a[1] + ": " + e.Message); }
+        }
+        return null;
+    }
+
+    class HashCache
+    {
+        readonly Dictionary<string, string[]> old = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        readonly Dictionary<string, string[]> now = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        readonly string file;
+
+        public HashCache(string file)
+        {
+            this.file = file;
+            try
+            {
+                if (File.Exists(file))
+                    foreach (string line in File.ReadAllLines(file, Encoding.UTF8))
+                    {
+                        string[] p = line.Split('\t');
+                        if (p.Length == 4) old[p[0]] = p;
+                    }
+            }
+            catch (Exception) { }
+        }
+
+        public string Get(string path, long size, long ticks)
+        {
+            string[] p;
+            if (old.TryGetValue(path, out p) && p[1] == size.ToString(CultureInfo.InvariantCulture) && p[2] == ticks.ToString(CultureInfo.InvariantCulture)) return p[3];
+            return null;
+        }
+
+        public void Put(string path, long size, long ticks, string sha)
+        {
+            now[path] = new string[] { path, size.ToString(CultureInfo.InvariantCulture), ticks.ToString(CultureInfo.InvariantCulture), sha };
+        }
+
+        // complete = every file was visited: forget the rest
+        public void Save(bool complete)
+        {
+            try
+            {
+                Dictionary<string, string[]> all = new Dictionary<string, string[]>(complete ? now : old, StringComparer.Ordinal);
+                if (!complete) foreach (KeyValuePair<string, string[]> kv in now) all[kv.Key] = kv.Value;
+                StringBuilder sb = new StringBuilder();
+                foreach (string[] p in all.Values) sb.Append(string.Join("\t", p)).Append("\r\n");
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception) { }
+        }
+    }
+
+    static string Eta(double sec)
+    {
+        int s = (int)Math.Ceiling(sec);
+        return s < 60 ? s + " с" : (s / 60) + " мин " + (s % 60) + " с";
+    }
+
+    // Checks the files, downloads the light zip into GAMMA Coop\incoming. Returns the zip path; null = cancelled. Throws on a problem.
+    // prog(text, 0..1) may be null; it is called from the calling thread.
+    public static string Download(string root, HostProbe pr, Action<string, double> prog, Func<bool> cancelled, Action<string> log)
+    {
+        if (prog == null) prog = delegate (string t, double f) { };
+        if (cancelled == null) cancelled = delegate () { return false; };
+        byte[] mb = GetBytes(pr.Host, pr.Port, "/gc/manifest", 1500, 15000, 60000, 200L * 1024 * 1024);
+        Dictionary<string, object> man = SyncNet.ParseManifest(mb);
+        string buildId = SyncNet.Str(man, "buildId");
+        if (buildId.Length == 0) throw new Exception("в манифесте хоста нет buildId");
+        List<ManFile> files = SyncNet.Files(man);
+
+        // which files differ here
+        List<string> needed = new List<string>();
+        long needBytes = 0, total = 0, done = 0;
+        foreach (ManFile f in files) if (SyncNet.LocalPath(root, f.Path) != null) total += f.Size;
+        if (total <= 0) total = 1;
+        HashCache cache = new HashCache(Path.Combine(root, @"GAMMA Coop\hash_cache.tsv"));
+        bool complete = false;
+        Stopwatch tick = Stopwatch.StartNew();
+        try
+        {
+            foreach (ManFile f in files)
+            {
+                if (cancelled()) return null;
+                string local = SyncNet.LocalPath(root, f.Path);
+                if (local == null) continue;
+                FileInfo fi = new FileInfo(SyncCheck.Lp(Path.GetFullPath(local)));
+                bool need = true;
+                if (fi.Exists && fi.Length == f.Size)
+                {
+                    long ticks = fi.LastWriteTimeUtc.Ticks;
+                    string sha = cache.Get(f.Path, fi.Length, ticks);
+                    if (sha == null)
+                    {
+                        using (SHA256 h = SHA256.Create())
+                        using (FileStream fs = new FileStream(fi.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20))
+                        {
+                            byte[] buf = new byte[1 << 20];
+                            int n;
+                            while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                h.TransformBlock(buf, 0, n, null, 0);
+                                done += n;
+                                if (tick.ElapsedMilliseconds > 150)
+                                {
+                                    tick.Reset(); tick.Start();
+                                    if (cancelled()) return null;
+                                    prog("Проверяю файлы… " + (int)(done * 100 / total) + "%", (double)done / total);
+                                }
+                            }
+                            h.TransformFinalBlock(buf, 0, 0);
+                            sha = SyncNet.Hex(h.Hash);
+                        }
+                        done -= fi.Length;
+                    }
+                    cache.Put(f.Path, fi.Length, ticks, sha);
+                    need = !string.Equals(sha, f.Sha, StringComparison.OrdinalIgnoreCase);
+                }
+                done += f.Size;
+                if (need) { needed.Add(f.Path); needBytes += f.Size; }
+                if (tick.ElapsedMilliseconds > 150)
+                {
+                    tick.Reset(); tick.Start();
+                    prog("Проверяю файлы… " + (int)(done * 100 / total) + "%", (double)done / total);
+                }
+            }
+            complete = true;
+        }
+        finally { cache.Save(complete); }
+        log("sync: " + needed.Count + " of " + files.Count + " files differ (" + (needBytes / 1024 / 1024) + " MB)");
+
+        // download the light zip
+        string inc = Path.Combine(root, @"GAMMA Coop\incoming");
+        Directory.CreateDirectory(inc);
+        foreach (string pat in new string[] { "*.zip", "*.part" })
+            foreach (string old in Directory.GetFiles(inc, pat))
+                try { File.Delete(old); } catch (Exception) { }
+        string final = Path.Combine(inc, "GAMMA_Coop_build_" + buildId + "_light.zip");
+        string part = final + ".part";
+        prog("Хост собирает архив…", 0);
+        byte[] body = Encoding.UTF8.GetBytes(string.Join("\n", needed.ToArray()));
+        try
+        {
+            using (Resp r = Request(pr.Host, pr.Port, "POST", "/gc/light", body, 1500, 20 * 60 * 1000, cancelled))
+            {
+                if (r.Status != 200) throw new IOException("хост ответил " + r.Status);
+                if (r.Length < 0) throw new IOException("хост не указал размер архива");
+                long got = 0;
+                Stopwatch sw = Stopwatch.StartNew();
+                tick.Reset(); tick.Start();
+                using (FileStream o = new FileStream(part, FileMode.Create, FileAccess.Write))
+                {
+                    byte[] buf = new byte[1 << 20];
+                    int n;
+                    while ((n = r.S.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        o.Write(buf, 0, n); got += n;
+                        if (tick.ElapsedMilliseconds > 150)
+                        {
+                            tick.Reset(); tick.Start();
+                            if (cancelled()) throw new OperationCanceledException();
+                            double sec = Math.Max(0.001, sw.Elapsed.TotalSeconds), speed = got / sec;
+                            prog("Скачиваю " + (r.Length / 1024 / 1024) + " МБ… " + (speed / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " МБ/с, осталось " + Eta((r.Length - got) / Math.Max(1.0, speed)), (double)got / Math.Max(1, r.Length));
+                        }
+                    }
+                }
+                if (got != r.Length) throw new IOException("архив скачан не целиком (" + got + " из " + r.Length + ")");
+            }
+        }
+        catch (OperationCanceledException) { try { File.Delete(part); } catch (Exception) { } return null; }
+        catch (Exception) { try { File.Delete(part); } catch (Exception) { } throw; }
+        if (File.Exists(final)) File.Delete(final);
+        File.Move(part, final);
+        log("sync: downloaded " + final);
+        return final;
+    }
+
+    // load_request.txt for the hub (contract section 3); returns the path of the .bat to start
+    public static string WriteRequest(string root, string zip)
+    {
+        string req = Path.Combine(root, @"GAMMA Coop\app\installer\load_request.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(req));
+        File.WriteAllText(req, zip + "\r\n" + root + "\r\nauto", new UTF8Encoding(false));
+        return Path.Combine(root, @"GAMMA Coop\app\GAMMA Coop.bat");
+    }
+}
+
+// GAMMA Coop.exe --synctest <emptyDir>: a fake host and a fake friend talk over 127.0.0.1; result in <dir>\synctest_result.txt
+static class SyncTest
+{
+    static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
+
+    static void MakeZip(string path, List<KeyValuePair<string, byte[]>> entries)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
+        using (ZipArchive z = new ZipArchive(fs, ZipArchiveMode.Create))
+            foreach (KeyValuePair<string, byte[]> kv in entries)
+                using (Stream o = z.CreateEntry(kv.Key).Open()) o.Write(kv.Value, 0, kv.Value.Length);
+    }
+
+    static byte[] B(string s) { return new UTF8Encoding(false).GetBytes(s); }
+
+    static void Put(string file, string text)
+    {
+        string full = SyncCheck.Lp(Path.GetFullPath(file));
+        Directory.CreateDirectory(Path.GetDirectoryName(full));
+        File.WriteAllBytes(full, B(text));
+    }
+
+    public static int Run(string dir)
+    {
+        List<string> lines = new List<string>();
+        string friend = null;
+        SyncServer srv = null;
+        string res;
+        try
+        {
+            dir = Path.GetFullPath(dir);
+            Directory.CreateDirectory(dir);
+            string host = Path.Combine(dir, "host");
+            friend = Path.Combine(dir, "friend");
+            string deep = "";
+            for (int i = 0; i < 5; i++) deep += new string((char)('a' + i), 70) + "/";
+            string longRel = "mods/Long/" + deep + "long.txt";
+            Check((friend + @"\GAMMA\" + longRel).Length > 300, "test bug: path is not long");
+
+            // host build
+            string[][] data = {
+                new string[] { "mods/ModA/a.txt", "same A" }, new string[] { "mods/ModA/b.txt", "host B" }, new string[] { "mods/ModA/c.txt", "host C" },
+                new string[] { longRel, "long same" }, new string[] { "anomaly/bin/x.dll", "bin same" }, new string[] { "anomaly/gamedata/g.ltx", "gd host" },
+                new string[] { "profile/modlist.txt", "+Long\n" }, new string[] { "configs/x/y.ltx", "cfg" } };
+            List<object> fl = new List<object>();
+            List<KeyValuePair<string, byte[]>> ents = new List<KeyValuePair<string, byte[]>>();
+            foreach (string[] d in data)
+            {
+                byte[] b = B(d[1]);
+                Dictionary<string, object> fd = new Dictionary<string, object>();
+                fd["path"] = d[0]; fd["size"] = b.Length;
+                using (SHA256 h = SHA256.Create()) fd["sha256"] = SyncNet.Hex(h.ComputeHash(b));
+                fl.Add(fd);
+                ents.Add(new KeyValuePair<string, byte[]>(d[0], b));
+            }
+            Dictionary<string, object> man = new Dictionary<string, object>();
+            man["buildId"] = "newbuild0001"; man["created"] = "2026-01-02T03:04:05Z"; man["sourceComputer"] = "HOSTPC";
+            man["files"] = fl;
+            byte[] manBytes = B(SyncNet.Js.Serialize(man));
+            ents.Add(new KeyValuePair<string, byte[]>("manifest.json", manBytes));
+            ents.Add(new KeyValuePair<string, byte[]>("files.manifest", B("M\tLong\nF\t9\t-\t" + deep + "long.txt\n")));
+            ents.Add(new KeyValuePair<string, byte[]>("app/a.txt", B("app")));
+            string hostZip = Path.Combine(host, @"GAMMA Coop\builds\host.zip");
+            MakeZip(hostZip, ents);
+            File.WriteAllText(SyncCheck.LastSavedFile(host), hostZip, new UTF8Encoding(false));
+
+            // friend: a.txt / long / bin same, b.txt different, c.txt missing, g.ltx same size but other content
+            Put(friend + @"\GAMMA\mods\ModA\a.txt", "same A");
+            Put(friend + @"\GAMMA\mods\ModA\b.txt", "friend B!!");
+            Put(friend + @"\GAMMA\mods\ModA\meta.ini", "noise");
+            Put(friend + @"\GAMMA\" + longRel.Replace('/', '\\'), "long same");
+            Put(friend + @"\ANOMALY\bin\x.dll", "bin same");
+            Put(friend + @"\ANOMALY\gamedata\g.ltx", "gd frnd");
+            Put(friend + @"\GAMMA\profiles\G.A.M.M.A\modlist.txt", "+Long\r\n");
+            Directory.CreateDirectory(Path.Combine(friend, "GAMMA Coop"));
+            File.WriteAllText(Path.Combine(friend, @"GAMMA Coop\installed.json"), "{\"buildId\":\"oldbuild\",\"appliedAt\":\"2026-01-01T00:00:00\"}", new UTF8Encoding(false));
+            Dictionary<string, object> oman = new Dictionary<string, object>();
+            oman["buildId"] = "oldbuild"; oman["created"] = "2026-01-01T00:00:00Z";
+            List<KeyValuePair<string, byte[]>> oents = new List<KeyValuePair<string, byte[]>>();
+            oents.Add(new KeyValuePair<string, byte[]>("manifest.json", B(SyncNet.Js.Serialize(oman))));
+            oents.Add(new KeyValuePair<string, byte[]>("files.manifest", B("M\tLong\nF\t9\t-\t" + deep + "long.txt\n")));
+            MakeZip(Path.Combine(friend, @"GAMMA Coop\builds\old.zip"), oents);
+
+            TcpListener tl = new TcpListener(IPAddress.Loopback, 0);
+            tl.Start();
+            int port = ((IPEndPoint)tl.LocalEndpoint).Port;
+            tl.Stop();
+            File.WriteAllText(Path.Combine(friend, @"GAMMA Coop\launcher.json"), "{\"host\":\"127.0.0.1:" + port + "\"}", new UTF8Encoding(false));
+            Check(!SyncNet.IsHost(friend) && SyncNet.IsHost(host), "IsHost is wrong");
+
+            Action<string> log = delegate (string s) { lock (lines) lines.Add(s); };
+            srv = SyncServer.Start(host, port, log, true);
+
+            HostProbe pr = SyncClient.FindHost(friend, log);
+            Check(pr != null, "FindHost found nobody");
+            Check(pr.BuildId == "newbuild0001" && pr.Source == "HOSTPC", "wrong info: " + pr.BuildId);
+            string zip = SyncClient.Download(friend, pr, null, null, log);
+            Check(zip != null && File.Exists(zip), "no light zip");
+            Check(Path.GetFileName(zip) == "GAMMA_Coop_build_newbuild0001_light.zip", "wrong zip name");
+            SyncClient.WriteRequest(friend, zip);
+
+            // the light zip
+            HashSet<string> names = new HashSet<string>();
+            List<string> omitted = new List<string>();
+            using (ZipArchive z = new ZipArchive(new FileStream(zip, FileMode.Open, FileAccess.Read), ZipArchiveMode.Read))
+                foreach (ZipArchiveEntry e in z.Entries) names.Add(e.FullName);
+            foreach (string l in Encoding.UTF8.GetString(SyncNet.ReadZipEntry(zip, "omitted.txt")).Split('\n')) if (l.Length > 0) omitted.Add(l);
+            Check(Encoding.UTF8.GetString(SyncNet.ReadZipEntry(zip, "mods/ModA/b.txt")) == "host B", "b.txt content");
+            byte[] lm = SyncNet.ReadZipEntry(zip, "manifest.json");
+            Check(lm.Length == manBytes.Length && Encoding.UTF8.GetString(lm) == Encoding.UTF8.GetString(manBytes), "manifest.json is not the host's");
+            string[] wantIn = { "mods/ModA/b.txt", "mods/ModA/c.txt", "anomaly/gamedata/g.ltx", "profile/modlist.txt", "configs/x/y.ltx", "app/a.txt", "manifest.json", "files.manifest", "omitted.txt" };
+            string[] wantOut = { "mods/ModA/a.txt", longRel, "anomaly/bin/x.dll" };
+            Check(names.Count == wantIn.Length, "light zip has " + names.Count + " entries: " + string.Join(", ", new List<string>(names).ToArray()));
+            foreach (string n in wantIn) Check(names.Contains(n), "light zip lacks " + n);
+            Check(omitted.Count == wantOut.Length, "omitted.txt has " + omitted.Count + " lines");
+            foreach (string n in wantOut) Check(omitted.Contains(n), "omitted.txt lacks " + n);
+            Check(File.Exists(Path.Combine(friend, @"GAMMA Coop\hash_cache.tsv")), "no hash_cache.tsv");
+            string[] rq = File.ReadAllLines(Path.Combine(friend, @"GAMMA Coop\app\installer\load_request.txt"));
+            Check(rq.Length >= 3 && rq[2] == "auto" && rq[0] == zip, "load_request.txt is wrong");
+
+            // the long path file is also seen by the integrity check
+            SyncResult sr = SyncCheck.Run(friend);
+            Check(sr.Error.Length == 0 && sr.ModsChecked == 1 && sr.Problems.Count == 0, "SyncCheck: " + sr.Error + " mods " + sr.ModsChecked + " problems " + sr.Summary(3));
+            res = "SYNCTEST OK";
+        }
+        catch (Exception e) { res = "SYNCTEST FAIL: " + e.Message; }
+        if (srv != null) srv.Stop();
+        try { if (friend != null) Directory.Delete(SyncCheck.Lp(friend + @"\GAMMA\mods\Long"), true); } catch (Exception) { }
+        try
+        {
+            lock (lines) File.WriteAllText(Path.Combine(dir, "synctest_result.txt"), res + "\r\n" + string.Join("\r\n", lines.ToArray()) + "\r\n", new UTF8Encoding(false));
+        }
+        catch (Exception) { }
+        return res == "SYNCTEST OK" ? 0 : 1;
     }
 }

@@ -67,6 +67,7 @@ namespace GammaCoop
         string hEditTitle = "", hEditHint = "", hEditLabel = "Путь: ";
         Func<string, bool> hEditOk;
         string hRoot, loadFile, loadRoot;
+        bool loadAuto, hAuto;          // load_request.txt had "auto": apply a new build without asking, then start the launcher
         string hBaseHint = "";         // [2] diff screen: where the GAMMA base will come from (computed with the diff)
         PackInfo hPack;
         PackPlan hPlan;
@@ -106,6 +107,17 @@ namespace GammaCoop
         void PumpHub()
         {
             PumpJob();
+            if (hAuto && eng != null && eng.Load)
+            {
+                if (eng.Phase == Phase.Failed) hAuto = false;
+                else if (eng.Phase == Phase.Done)
+                {
+                    hAuto = false;
+                    IntegrityResult cr = eng.CheckRes;
+                    if (cr == null || cr.Ok) { Log("Автозагрузка: сборка применена, запускаю лаунчер"); StartLauncherAndQuit(hRoot); }
+                    else Log("Автозагрузка: проверка целостности нашла проблемы — остаюсь в установщике");
+                }
+            }
             SyncResult sr = syncRes;
             if (sr != null && clock.Elapsed.TotalSeconds >= msgUntil) { syncRes = null; ShowSync(sr); }
             Page p = pg;
@@ -214,6 +226,7 @@ namespace GammaCoop
 
         void HubHome()
         {
+            hAuto = false;
             if (job != null) job.Cancel = true;
             job = null; jobDone = null; pg = null; hEdit = false; pathRelaxed = false;
             screen = 3;
@@ -766,6 +779,7 @@ namespace GammaCoop
         void StartLoad(string file, string rootPreset)
         {
             hPreset = file != null;
+            hAuto = loadAuto && file != null; loadAuto = false;
             PickRoot(rootPreset, delegate (string r)
             {
                 hRoot = r;
@@ -884,8 +898,32 @@ namespace GammaCoop
                 object[] o = (object[])j.Res;
                 hTakeKeys = false;
                 hCoopProfile = true;
-                ShowDiff(r, pi, (PackPlan)o[0], (PackDiff)o[1]);
+                PackDiff dd = (PackDiff)o[1];
+                if (hAuto)
+                {
+                    hAuto = false;
+                    if (!simulate && dd.GammaDiff.Count == 0)
+                    {
+                        if (dd.Same) { Log("Автозагрузка: сборка уже применена, запускаю лаунчер"); if (StartLauncherAndQuit(r)) return; }
+                        else { hPack = pi; hPlan = (PackPlan)o[0]; hAuto = true; Log("Автозагрузка: применяю новую сборку без вопросов"); ApplyGate(false); return; }
+                    }
+                }
+                ShowDiff(r, pi, (PackPlan)o[0], dd);
             });
+        }
+
+        // the launcher asked for an automatic load: after it, start GAMMA Coop.exe (not elevated, through explorer) and leave
+        bool StartLauncherAndQuit(string r)
+        {
+            string exe = Path.Combine(r, "GAMMA Coop.exe");
+            try
+            {
+                if (!File.Exists(exe)) { Log("Автозагрузка: нет " + exe + " — показываю обычные страницы"); return false; }
+                Process.Start("explorer.exe", "\"" + exe + "\"");
+                quit = true;
+                return true;
+            }
+            catch (Exception e) { Log("Автозагрузка: лаунчер не запустился: " + e.Message); return false; }
         }
 
         static string ModsLine(string label, List<string> l)

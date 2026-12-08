@@ -56,6 +56,11 @@ public static class SyncCheck
     const string CoopMcmMod = "GAMMA Coop - host MCM";                                          // same as Coop.CoopMcmMod
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };   // a real build's manifest.json is over 2 MB (the 2 MB default throws)
 
+    // set by the launcher after it turned the long path support on (AppContext switches); the hub leaves it false
+    public static bool LongPaths;
+    // \\?\ + full path: folders over ~260 chars are invisible to a csc-built exe otherwise
+    public static string Lp(string full) { return LongPaths && !full.StartsWith(@"\\") ? @"\\?\" + full : full; }
+
     public static string LastSavedFile(string root) { return Path.Combine(root, @"GAMMA Coop\last_saved_build.txt"); }
 
     // the hub calls this after [3] saved a build (and after [R] renamed the file). Never throws.
@@ -219,11 +224,12 @@ public static class SyncCheck
             r.ModsChecked++;
             string dir = Path.Combine(modsDir, mod);
             if (!Directory.Exists(dir)) { Add(r, mod, "нет папки", ""); continue; }
-            string pre = new DirectoryInfo(dir).FullName.TrimEnd('\\') + "\\";
+            DirectoryInfo di = new DirectoryInfo(Lp(Path.GetFullPath(dir)));
+            string pre = di.FullName.TrimEnd('\\') + "\\";
             Dictionary<string, long> have = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                foreach (FileInfo fi in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories))
+                foreach (FileInfo fi in di.EnumerateFiles("*", SearchOption.AllDirectories))
                 {
                     string rel = fi.FullName.Substring(pre.Length);
                     if (Noise(mod, rel)) continue;
@@ -239,7 +245,7 @@ public static class SyncCheck
                 if (f[1].Length > 0 && f[1] != "-")
                 {
                     string h, raw;
-                    try { h = Sha1Text(Path.Combine(dir, f[2].Replace('/', '\\')), out raw); }
+                    try { h = Sha1Text(Lp(Path.GetFullPath(Path.Combine(dir, f[2].Replace('/', '\\')))), out raw); }
                     catch (IOException) { continue; }   // busy right now: not a proof of a broken file
                     if (h != f[1] && raw != f[1]) { Add(r, mod, "содержимое другое", f[2]); break; }
                 }
@@ -273,8 +279,9 @@ public static class SyncCheck
     {
         try
         {
-            string pre = new DirectoryInfo(dir).FullName.TrimEnd('\\') + "\\";
-            foreach (FileInfo fi in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories))
+            DirectoryInfo di = new DirectoryInfo(Lp(Path.GetFullPath(dir)));
+            string pre = di.FullName.TrimEnd('\\') + "\\";
+            foreach (FileInfo fi in di.EnumerateFiles("*", SearchOption.AllDirectories))
                 if (!Noise(mod, fi.FullName.Substring(pre.Length))) return true;
         }
         catch (Exception) { }
@@ -310,7 +317,7 @@ public static class SyncCheck
     static bool Noise(string mod, string rel)
     {
         string low = rel.ToLowerInvariant();
-        if (low == "meta.ini" || low.EndsWith(".bak") || low.EndsWith(".mohidden")) return true;
+        if (low == "meta.ini" || low.EndsWith(".bak") || low.EndsWith(".mohidden") || low.EndsWith(".log")) return true;
         return mod == "Discord RPC" && Path.GetFileName(low) == "rpc.py";
     }
 

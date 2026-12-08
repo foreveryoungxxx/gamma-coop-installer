@@ -232,7 +232,7 @@ namespace GammaCoop
                 {
                     string[] rl = File.ReadAllText(req, Encoding.UTF8).Replace("\r", "").Split('\n');
                     Safety.DeleteFile(appDir, req, false);
-                    if (rl.Length > 0 && File.Exists(rl[0].Trim())) { loadFile = rl[0].Trim(); loadRoot = rl.Length > 1 && rl[1].Trim().Length > 0 ? rl[1].Trim() : null; }
+                    if (rl.Length > 0 && File.Exists(rl[0].Trim())) { loadFile = rl[0].Trim(); loadRoot = rl.Length > 1 && rl[1].Trim().Length > 0 ? rl[1].Trim() : null; loadAuto = rl.Length > 2 && rl[2].Trim() == "auto"; }
                 }
             }
             catch (Exception) { }

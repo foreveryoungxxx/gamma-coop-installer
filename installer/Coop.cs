@@ -35,6 +35,7 @@ namespace GammaCoop
         public Dictionary<string, string> ShaByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public long Total;
         public List<string> Mods = new List<string>();
+        public HashSet<string> Omitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // light zip: paths left out of the zip (they must already be on disk, identical)
     }
 
     // what applying a plan would change (shown before anything is applied)
@@ -536,6 +537,20 @@ namespace GammaCoop
                 }
                 List<string> paths = plan.Paths;
                 if (paths.Count == 0) throw new Exception("сборка пуста");
+                ZipArchiveEntry oe = z.GetEntry("omitted.txt");
+                if (oe != null)
+                {
+                    string otext;
+                    using (StreamReader sr = new StreamReader(oe.Open(), new UTF8Encoding(false))) otext = sr.ReadToEnd();
+                    foreach (string ol in otext.Replace("\r", "").Split('\n'))
+                    {
+                        string op = ol.Trim();
+                        if (op.Length == 0) continue;
+                        if (!plan.ShaByPath.ContainsKey(op) || !(op.StartsWith("mods/", StringComparison.OrdinalIgnoreCase) || op.StartsWith("anomaly/bin/", StringComparison.OrdinalIgnoreCase) || op.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase)))
+                            throw new Exception("в omitted.txt недопустимый путь: " + op);
+                        plan.Omitted.Add(op);
+                    }
+                }
                 log("Сборка: " + zipPath + ", файлов " + paths.Count + ", " + plan.Info.Build + ", создана " + plan.Info.Created + (plan.Info.BuildId.Length > 0 ? ", id " + plan.Info.BuildId : ""));
 
                 string modsDir = System.IO.Path.Combine(gamma, "mods");
@@ -584,17 +599,28 @@ namespace GammaCoop
                 for (int i = 0; i < paths.Count; i++)
                 {
                     if (aborted()) return null;
-                    ZipArchiveEntry e = z.GetEntry(paths[i]);
-                    if (e == null) throw new Exception("в сборке нет файла " + paths[i]);
-                    string sha;
-                    using (Stream s = e.Open()) sha = Sha(s);
-                    if (sha != plan.Shas[i]) throw new Exception("Файл сборки повреждён: не совпала контрольная сумма файла " + paths[i] + ". Скопируй файл заново.");
                     // reject bad paths (zip-slip) before anything is deleted
-                    string pp = paths[i];
-                    if (pp.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) Dest(modsDir, pp.Substring(5));
+                    string pp = paths[i], localDest = null;
+                    if (pp.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) localDest = Dest(modsDir, pp.Substring(5));
                     else if (pp.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) Dest(modsDir, pp.Substring(8));
-                    else if (pp.StartsWith("anomaly/bin/", StringComparison.OrdinalIgnoreCase)) Dest(binDir, pp.Substring(12));
-                    else if (pp.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase)) Dest(gdDir, pp.Substring(17));
+                    else if (pp.StartsWith("anomaly/bin/", StringComparison.OrdinalIgnoreCase)) localDest = Dest(binDir, pp.Substring(12));
+                    else if (pp.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase)) localDest = Dest(gdDir, pp.Substring(17));
+                    string sha;
+                    if (plan.Omitted.Contains(pp))
+                    {
+                        // light zip: the file is not inside, the one on this PC must already be identical
+                        sha = "";
+                        if (localDest != null && File.Exists(localDest))
+                            using (FileStream lf = new FileStream(localDest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) sha = Sha(lf);
+                        if (sha != plan.Shas[i]) throw new Exception("В лёгкой сборке нет файла " + pp + ", а у тебя он другой или его нет. Нужна полная сборка от хоста (или обновление по сети при запуске).");
+                    }
+                    else
+                    {
+                        ZipArchiveEntry e = z.GetEntry(paths[i]);
+                        if (e == null) throw new Exception("в сборке нет файла " + paths[i]);
+                        using (Stream s = e.Open()) sha = Sha(s);
+                        if (sha != plan.Shas[i]) throw new Exception("Файл сборки повреждён: не совпала контрольная сумма файла " + paths[i] + ". Скопируй файл заново.");
+                    }
                     done += plan.Sizes[i];
                     double f = plan.Total > 0 ? (double)done / plan.Total : 1;
                     if (f - lastP > 0.005) { lastP = f; prog(f, "проверка файла сборки"); }
@@ -642,27 +668,65 @@ namespace GammaCoop
                 string stamp = System.IO.Path.Combine(root, @"GAMMA Coop\backup\" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
                 string backupDir = stamp;
                 for (int n = 2; Directory.Exists(backupDir); n++) backupDir = stamp + "-" + n;
-                int bDirs = 0, bFiles = 0;
+                int bDirs = 0, bFiles = 0, kept = 0, replaced = 0, extra = 0;
+                HashSet<string> keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // build paths whose file on disk is already identical
+                long hashed = 0;
+                bool mlSame = false;
                 MoveLog = new List<string[]>();
                 try
                 {
+                prog(0, "сравниваю с тем, что уже стоит");
+                // same file stays; a different one goes to the backup (the zip writes it later); a file the build does not list goes to the backup as extra
+                Action<string, string, string, string> compare = delegate (string dir, string pre, string modName, string only)
+                {
+                    string dirFull = System.IO.Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+                    foreach (string f in only != null ? new string[] { System.IO.Path.Combine(dir, only) } : Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        if (aborted()) throw new OperationCanceledException();
+                        if (only != null && !File.Exists(f)) continue;
+                        string rel = System.IO.Path.GetFullPath(f).Substring(dirFull.Length).Replace('\\', '/');
+                        string key = pre + rel, want;
+                        if (!plan.ShaByPath.TryGetValue(key, out want))
+                        {
+                            if (!Integrity.Noise(modName, rel)) { BackupMove(root, backupDir, f, false, ref bDirs, ref bFiles); extra++; }
+                            continue;
+                        }
+                        if (Integrity.Noise(modName, rel)) { keep.Add(key); kept++; continue; }
+                        string have;
+                        using (FileStream fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { have = Sha(fs); hashed += fs.Length; }
+                        if (have == want) { keep.Add(key); kept++; }
+                        else
+                        {
+                            if (plan.Omitted.Contains(key)) throw new Exception("Файл " + key + " изменился после проверки, а в лёгкой сборке его нет — применение отменено.");
+                            BackupMove(root, backupDir, f, false, ref bDirs, ref bFiles); replaced++;
+                        }
+                        prog(plan.Total > 0 ? Math.Min(0.3, 0.3 * hashed / plan.Total) : 0, "сравниваю с тем, что уже стоит");
+                    }
+                };
                 foreach (string m in plan.Mods)
                 {
                     string md = System.IO.Path.Combine(modsDir, m);
-                    if (Directory.Exists(md)) BackupMove(root, backupDir, md, true, ref bDirs, ref bFiles);
+                    if (Directory.Exists(md)) compare(md, "mods/" + m + "/", m, null);
                 }
                 if (!coopProfile) foreach (string m in remove)   // in the coop profile other profiles may still use those mods
                 {
                     string md = System.IO.Path.Combine(modsDir, m);
                     if (Directory.Exists(md)) { BackupMove(root, backupDir, md, true, ref bDirs, ref bFiles); log("Мод убран (в резерве): " + m); }
                 }
-                if (Directory.Exists(gdDir)) BackupMove(root, backupDir, gdDir, true, ref bDirs, ref bFiles);
-                foreach (string b in BinFiles)
+                if (Directory.Exists(gdDir)) compare(gdDir, "anomaly/gamedata/", null, null);
+                foreach (string b in BinFiles) compare(binDir, "anomaly/bin/", null, b);
+                if (File.Exists(ml))
                 {
-                    string bf = System.IO.Path.Combine(binDir, b);
-                    if (File.Exists(bf)) BackupMove(root, backupDir, bf, false, ref bDirs, ref bFiles);
+                    string mlHave;
+                    using (FileStream fs = new FileStream(ml, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) mlHave = Sha(fs);
+                    if (mlHave == plan.ShaByPath["profile/modlist.txt"]) mlSame = true;
+                    else BackupMove(root, backupDir, ml, false, ref bDirs, ref bFiles);
                 }
-                if (File.Exists(ml)) BackupMove(root, backupDir, ml, false, ref bDirs, ref bFiles);
+                }
+                catch (OperationCanceledException)
+                {
+                    UndoMoves(log);
+                    return;
                 }
                 catch (Exception)
                 {
@@ -673,9 +737,11 @@ namespace GammaCoop
                 log("Резерв старых файлов: перенесено папок " + bDirs + ", файлов " + bFiles + (bDirs + bFiles > 0 ? " в " + backupDir : " (ничего не было)"));
                 if (bDirs + bFiles > 0) TrimBackups(root, log);
 
-                long done = 0;
+                long done = 0, writeTotal = 0;
                 double lastP = 0;
                 int copied = 0;
+                for (int i = 0; i < plan.Paths.Count; i++)
+                    if ((plan.Paths[i].StartsWith("mods/", StringComparison.OrdinalIgnoreCase) || plan.Paths[i].StartsWith("anomaly/", StringComparison.OrdinalIgnoreCase)) && !keep.Contains(plan.Paths[i]) && !plan.Omitted.Contains(plan.Paths[i])) writeTotal += plan.Sizes[i];
                 for (int i = 0; i < plan.Paths.Count; i++)
                 {
                     if (aborted()) return;
@@ -684,15 +750,16 @@ namespace GammaCoop
                     if (p.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) dest = Dest(modsDir, p.Substring(5));
                     else if (p.StartsWith("anomaly/bin/", StringComparison.OrdinalIgnoreCase)) dest = Dest(binDir, p.Substring(12));
                     else if (p.StartsWith("anomaly/gamedata/", StringComparison.OrdinalIgnoreCase)) dest = Dest(gdDir, p.Substring(17));
-                    if (dest == null) continue;
+                    if (dest == null || keep.Contains(p) || plan.Omitted.Contains(p)) continue;
                     Safety.GuardWrite(root, dest, false);
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
                     WriteEntry(z.GetEntry(p), dest, plan.Shas[i]);
                     copied++;
                     done += plan.Sizes[i];
-                    double f = plan.Total > 0 ? (double)done / plan.Total : 0.98;
-                    if (f - lastP > 0.005) { lastP = f; prog(f, "распаковка"); }
+                    double f = writeTotal > 0 ? (double)done / writeTotal : 1;
+                    if (f - lastP > 0.005) { lastP = f; prog(0.3 + 0.7 * f, "распаковка"); }
                 }
+                log("Файлы: совпало " + kept + " (не трогал), заменено " + replaced + ", добавлено " + (copied - replaced) + ", убрано лишних " + extra);
                 log("Распаковано файлов: " + copied);
                 if (!ApplyHostConfigs(z, plan, modsDir, root, backupDir, log, prog, aborted)) return;
 
@@ -700,8 +767,8 @@ namespace GammaCoop
                 if (coopProfile) EnsureCoopProfile(gamma, root, profile, log);
                 Safety.GuardWrite(root, ml, false);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ml));
-                WriteEntry(z.GetEntry("profile/modlist.txt"), ml, plan.ShaByPath["profile/modlist.txt"]);
-                log("Записан список модов сборки: " + ml);
+                if (!mlSame || !File.Exists(ml)) WriteEntry(z.GetEntry("profile/modlist.txt"), ml, plan.ShaByPath["profile/modlist.txt"]);
+                log(mlSame ? "Список модов профиля уже такой же: " + ml : "Записан список модов сборки: " + ml);
                 bool hostMcm = plan.ShaByPath.ContainsKey(HostMcmEntry);
                 if (takeKeys) ApplyKeys(z, plan, anomaly, gamma, root, backupDir, ml, preAf, preText, log, hostMcm, coopProfile);
                 if (hostMcm) ApplyHostMcm(z, plan, anomaly, gamma, root, backupDir, ml, preText, takeKeys, log, coopProfile);
@@ -817,6 +884,7 @@ namespace GammaCoop
             }
             string line = "selected_profile=@ByteArray(" + name + ")";
             System.Text.RegularExpressions.Regex rx = new System.Text.RegularExpressions.Regex("^selected_profile=[^\r\n]*", System.Text.RegularExpressions.RegexOptions.Multiline);
+            if (rx.IsMatch(text) && rx.Match(text).Value == line) return;   // already on this profile: no backup copy, no rewrite
             if (rx.IsMatch(text)) text = rx.Replace(text, line, 1);
             else if (text.IndexOf("[General]", StringComparison.Ordinal) >= 0) text = text.Replace("[General]", "[General]\r\n" + line);
             else text = "[General]\r\n" + line + "\r\n" + text;
@@ -1603,7 +1671,121 @@ namespace GammaCoop
             return true;
         }
 
+        // IPv4 addresses of this PC's adapters that are up: Radmin VPN (26.x) first, then Hamachi (25.x), then 10/8, 172.16/12, 192.168/16
+        static List<object> HostAddresses()
+        {
+            List<string>[] rank = new List<string>[5];
+            for (int i = 0; i < rank.Length; i++) rank[i] = new List<string>();
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation u in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (u.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                        byte[] b = u.Address.GetAddressBytes();
+                        int r = b[0] == 26 ? 0 : b[0] == 25 ? 1 : b[0] == 10 ? 2 : (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ? 3 : (b[0] == 192 && b[1] == 168) ? 4 : -1;
+                        string s = u.Address.ToString();
+                        if (r >= 0 && !rank[r].Contains(s)) rank[r].Add(s);
+                    }
+                }
+            }
+            catch (Exception) { }
+            List<object> res = new List<object>();
+            foreach (List<string> l in rank) foreach (string s in l) res.Add(s);
+            return res;
+        }
+
         // ------------------------------------------------------------ building a build file (sender side)
+        // the zip named in root\GAMMA Coop\last_saved_build.txt, opened for reading: its central directory and manifest files[] {size, sha256}.
+        // Any problem -> null (a full fresh build), the reason goes to the log
+        static FileStream OpenPrevBuild(string hostRoot, Action<string> log, out Dictionary<string, ZipOldEntry> dir, out Dictionary<string, string[]> man)
+        {
+            dir = null; man = null;
+            FileStream fs = null;
+            try
+            {
+                string lf = System.IO.Path.Combine(hostRoot, @"GAMMA Coop\last_saved_build.txt");
+                if (!File.Exists(lf)) { log("Прошлой сборки нет — сжимаю всё заново"); return null; }
+                string zp = File.ReadAllText(lf, Encoding.UTF8).Trim();
+                if (zp.Length == 0 || !File.Exists(zp)) { log("Прошлая сборка не найдена (" + zp + ") — сжимаю всё заново"); return null; }
+                fs = new FileStream(zp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                Dictionary<string, ZipOldEntry> d = FastZipReader.ReadDirectory(fs);
+                Dictionary<string, string[]> m = new Dictionary<string, string[]>(StringComparer.Ordinal);
+                ZipOldEntry me;
+                if (!d.TryGetValue("manifest.json", out me)) throw new Exception("нет manifest.json");
+                string json;
+                using (ZipArchive za = new ZipArchive(new FileStream(zp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), ZipArchiveMode.Read))
+                using (StreamReader sr = new StreamReader(za.GetEntry("manifest.json").Open(), Encoding.UTF8)) json = sr.ReadToEnd();
+                Dictionary<string, object> mj = Ser().Deserialize<Dictionary<string, object>>(json);
+                foreach (object o in (System.Collections.IEnumerable)mj["files"])
+                {
+                    Dictionary<string, object> f = (Dictionary<string, object>)o;
+                    m[(string)f["path"]] = new string[] { Convert.ToInt64(f["size"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture), (string)f["sha256"] };
+                }
+                dir = d; man = m;
+                log("Прошлая сборка: " + zp + " (" + m.Count + " файлов в списке)");
+                return fs;
+            }
+            catch (Exception ex)
+            {
+                if (fs != null) fs.Dispose();
+                dir = null; man = null;
+                log("Прошлую сборку использовать нельзя (" + ex.Message + ") — сжимаю всё заново");
+                return null;
+            }
+        }
+
+        static string HashFile(string path, Func<bool> aborted)
+        {
+            byte[] buf = new byte[81920];
+            using (SHA256 h = SHA256.Create())
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                int n;
+                while ((n = f.Read(buf, 0, buf.Length)) > 0)
+                {
+                    if (aborted != null && aborted()) throw new OperationCanceledException();
+                    h.TransformBlock(buf, 0, n, null, 0);
+                }
+                h.TransformFinalBlock(buf, 0, 0);
+                return Hex(h.Hash);
+            }
+        }
+
+        // source full path -> {size, LastWriteTimeUtc ticks, sha256}; a missing / broken file = empty cache
+        static Dictionary<string, string[]> LoadHashCache(string path)
+        {
+            Dictionary<string, string[]> r = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (File.Exists(path))
+                    foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                    {
+                        string[] p = line.Split('\t');
+                        if (p.Length == 4 && p[3].Length == 64) r[p[0]] = new string[] { p[1], p[2], p[3] };
+                    }
+            }
+            catch (Exception) { r.Clear(); }
+            return r;
+        }
+
+        static void SaveHashCache(string path, Dictionary<string, string[]> c)
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (KeyValuePair<string, string[]> kv in c) sb.Append(kv.Key).Append('\t').Append(kv.Value[0]).Append('\t').Append(kv.Value[1]).Append('\t').Append(kv.Value[2]).Append("\r\n");
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+                string tmpc = path + ".tmp";
+                File.WriteAllText(tmpc, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmpc, path);
+            }
+            catch (Exception) { }
+        }
+
         // hostRoot = folder with GAMMA\ModOrganizer.exe and ANOMALY\bin. Returns "files|bytes".
         public static string Build(string hostRoot, string outZip, Action<string> log, string passportDir)
         {
@@ -1644,6 +1826,7 @@ namespace GammaCoop
                 {
                     string rel = f.Substring(dir.Length + 1);
                     if (m == "Discord RPC" && string.Equals(System.IO.Path.GetFileName(rel), "rpc.py", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (rel.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) continue;   // runtime logs (voice/voice.log, bridge/bridge.log)
                     names.Add("mods/" + m + "/" + rel.Replace('\\', '/')); srcs.Add(f);
                 }
                 if (names.Count == before) { log("Мод «" + m + "» пустой — пропускаю"); continue; }
@@ -1724,38 +1907,56 @@ namespace GammaCoop
             List<object> manifestFiles = new List<object>();
             List<string> idLines = new List<string>();
             long bytes = 0;
+            FileStream oldFs = null;
             try
             {
-                using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.ReadWrite))
-                using (ZipArchive z = new ZipArchive(fs, ZipArchiveMode.Create))
+                // previous build: unchanged files are copied from it without deflating them again
+                Dictionary<string, ZipOldEntry> oldDir = null;
+                Dictionary<string, string[]> oldMan = null;   // path -> {size, sha256}
+                oldFs = OpenPrevBuild(hostRoot, log, out oldDir, out oldMan);
+                string cachePath = System.IO.Path.Combine(hostRoot, @"GAMMA Coop\build_hash_cache.tsv");
+                Dictionary<string, string[]> cacheOld = LoadHashCache(cachePath), cacheNew = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+                int rawN = 0, freshN = 0; long rawB = 0, freshB = 0;
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+                List<string> written = new List<string>();
+                using (FastZipWriter z = new FastZipWriter(new FileStream(tmp, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 20)))
                 {
-                    byte[] buf = new byte[81920];
                     for (int i = 0; i < names.Count; i++)
                     {
-                        ZipArchiveEntry e = z.CreateEntry(names[i], CompressionLevel.Optimal);
-                        DateTime lw = File.GetLastWriteTime(srcs[i]);
-                        if (lw.Year < 1980 || lw.Year > 2099) lw = DateTime.Now;
-                        e.LastWriteTime = lw;
-                        long size = 0;
-                        using (SHA256 h = SHA256.Create())
-                        using (Stream o = e.Open())
-                        using (FileStream src = new FileStream(srcs[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        FileInfo fi = new FileInfo(srcs[i]);
+                        long flen = fi.Length, ticks = fi.LastWriteTimeUtc.Ticks;
+                        DateTime lw = fi.LastWriteTime;
+                        string[] ch;
+                        string sha = null;
+                        if (cacheOld.TryGetValue(srcs[i], out ch) && ch[0] == flen.ToString(CultureInfo.InvariantCulture) && ch[1] == ticks.ToString(CultureInfo.InvariantCulture)) sha = ch[2];
+                        ZipOldEntry oe = null; string[] om = null;
+                        bool canRaw = oldDir != null && oldMan.TryGetValue(names[i], out om) && om[0] == flen.ToString(CultureInfo.InvariantCulture) && oldDir.TryGetValue(names[i], out oe) && oe.USize == flen;
+                        string label;
+                        if (canRaw)
                         {
-                            int n;
-                            while ((n = src.Read(buf, 0, buf.Length)) > 0)
-                            {
-                                if (aborted != null && aborted()) throw new OperationCanceledException();
-                                h.TransformBlock(buf, 0, n, null, 0); o.Write(buf, 0, n); size += n;
-                            }
-                            h.TransformFinalBlock(buf, 0, 0);
-                            string sha = Hex(h.Hash);
-                            Dictionary<string, object> fd = new Dictionary<string, object>();
-                            fd["path"] = names[i]; fd["size"] = size; fd["sha256"] = sha;
-                            manifestFiles.Add(fd);
-                            idLines.Add(names[i] + ":" + sha);
+                            if (sha == null) sha = HashFile(srcs[i], aborted);
+                            canRaw = string.Equals(sha, om[1], StringComparison.OrdinalIgnoreCase);
                         }
+                        long size;
+                        if (canRaw)
+                        {
+                            z.AddRaw(names[i], oe, oldFs, lw, aborted);
+                            size = flen; rawN++; rawB += size; label = "беру готовое из прошлой сборки: ";
+                        }
+                        else
+                        {
+                            sha = z.AddFile(names[i], srcs[i], lw, aborted, out size);
+                            freshN++; freshB += size; label = "сжимаю файлы: ";
+                        }
+                        if (!srcs[i].StartsWith(kdir, StringComparison.OrdinalIgnoreCase))
+                            cacheNew[srcs[i]] = new string[] { size.ToString(CultureInfo.InvariantCulture), ticks.ToString(CultureInfo.InvariantCulture), sha };
+                        written.Add(names[i]);
+                        Dictionary<string, object> fd = new Dictionary<string, object>();
+                        fd["path"] = names[i]; fd["size"] = size; fd["sha256"] = sha;
+                        manifestFiles.Add(fd);
+                        idLines.Add(names[i] + ":" + sha);
                         bytes += size;
-                        if (prog != null) prog(grand > 0 ? Math.Min(1.0, (double)bytes / grand) : 1.0, "сжимаю файлы: " + (i + 1) + " / " + names.Count);
+                        if (prog != null) prog(grand > 0 ? Math.Min(1.0, (double)bytes / grand) : 1.0, label + (i + 1) + " / " + names.Count);
                         if (i % 200 == 0 || i == names.Count - 1) log("  " + (i + 1) + " / " + names.Count + " файлов");
                     }
                     idLines.Sort(StringComparer.Ordinal);
@@ -1767,10 +1968,9 @@ namespace GammaCoop
                         long ab = 0;
                         foreach (string[] f in af)
                         {
-                            ZipArchiveEntry ae = z.CreateEntry("app/" + f[1].Replace('\\', '/'), CompressionLevel.Optimal);
-                            ae.LastWriteTime = DateTime.Now;
                             byte[] data = File.ReadAllBytes(f[0]);
-                            using (Stream o = ae.Open()) o.Write(data, 0, data.Length);
+                            string an = "app/" + f[1].Replace('\\', '/');
+                            z.AddBytes(an, data, DateTime.Now); written.Add(an);
                             ab += data.Length;
                         }
                         appHash = AppHash(appDir);
@@ -1785,6 +1985,8 @@ namespace GammaCoop
                     man["buildId"] = buildId;
                     man["created"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
                     man["sourceComputer"] = Environment.MachineName;
+                    man["hostAddresses"] = HostAddresses();
+                    man["syncPort"] = 27070;
                     man["profile"] = profile;
                     if (hasKeys) man["hasKeybinds"] = true;
                     if (appHash != null) man["appHash"] = appHash;
@@ -1805,24 +2007,27 @@ namespace GammaCoop
                     // the host's file list of ALL enabled mods (not only the custom ones): the friend's integrity check compares against it
                     log("Список файлов всех включённых модов (для проверки целостности)…");
                     string fmText = Integrity.BuildManifestText(gamma, Integrity.EnabledMods(ml), log, prog, aborted);
-                    ZipArchiveEntry fe = z.CreateEntry(Integrity.ManifestEntry, CompressionLevel.Optimal);
-                    using (Stream o = fe.Open())
-                    {
-                        byte[] fb = new UTF8Encoding(false).GetBytes(fmText);
-                        o.Write(fb, 0, fb.Length);
-                    }
-                    ZipArchiveEntry me = z.CreateEntry("manifest.json", CompressionLevel.Optimal);
-                    using (Stream o = me.Open())
-                    {
-                        byte[] mb = new UTF8Encoding(false).GetBytes(Ser().Serialize(man));
-                        o.Write(mb, 0, mb.Length);
-                    }
+                    z.AddBytes(Integrity.ManifestEntry, new UTF8Encoding(false).GetBytes(fmText), DateTime.Now); written.Add(Integrity.ManifestEntry);
+                    z.AddBytes("manifest.json", new UTF8Encoding(false).GetBytes(Ser().Serialize(man)), DateTime.Now); written.Add("manifest.json");
+                    z.Finish();
                 }
+                if (oldFs != null) { oldFs.Dispose(); oldFs = null; }
+                // cheap sanity check of what was written
+                using (ZipArchive chk = ZipFile.OpenRead(tmp))
+                {
+                    if (chk.Entries.Count != written.Count) throw new Exception("Сборка записана с ошибкой: записей " + chk.Entries.Count + " вместо " + written.Count);
+                    for (int i = 0; i < written.Count; i++)
+                        if (chk.Entries[i].FullName != written[i]) throw new Exception("Сборка записана с ошибкой: запись " + (i + 1) + " — " + chk.Entries[i].FullName + " вместо " + written[i]);
+                }
+                log("Из прошлой сборки взято готовым: " + rawN + " файлов (" + (rawB / 1048576.0).ToString("0", CultureInfo.InvariantCulture) + " МБ), сжато заново: " + freshN + " файлов ("
+                    + (freshB / 1048576.0).ToString("0", CultureInfo.InvariantCulture) + " МБ), за " + (sw.ElapsedMilliseconds / 1000) + " с");
+                SaveHashCache(cachePath, cacheNew);
                 if (File.Exists(outZip)) Safety.DeleteFile(outDir, outZip, false);
                 File.Move(tmp, outZip);
             }
             catch (Exception)
             {
+                if (oldFs != null) oldFs.Dispose();
                 try { if (File.Exists(tmp)) Safety.DeleteFile(outDir, tmp, false); } catch (Exception) { }
                 try { Safety.DeleteDir(System.IO.Path.GetTempPath(), kdir, false); } catch (Exception) { }
                 throw;

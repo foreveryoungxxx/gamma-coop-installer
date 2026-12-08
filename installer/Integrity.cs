@@ -150,10 +150,10 @@ namespace GammaCoop
         static string ModlistOf(string gamma) { return System.IO.Path.Combine(gamma, @"profiles\" + Coop.ActiveProfile(gamma) + @"\modlist.txt"); }
 
         // files MO2 or the mod itself rewrites: they legitimately differ between two PCs
-        static bool Noise(string mod, string rel)
+        internal static bool Noise(string mod, string rel)
         {
             string low = rel.ToLowerInvariant();
-            if (low == "meta.ini" || low.EndsWith(".bak") || low.EndsWith(".mohidden")) return true;
+            if (low == "meta.ini" || low.EndsWith(".bak") || low.EndsWith(".mohidden") || low.EndsWith(".log")) return true;
             return mod == "Discord RPC" && System.IO.Path.GetFileName(low) == "rpc.py";
         }
 
