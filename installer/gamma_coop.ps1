@@ -15,10 +15,19 @@ try {
     $wvCore = Join-Path $wv 'Microsoft.Web.WebView2.Core.dll'
     $wvForms = Join-Path $wv 'Microsoft.Web.WebView2.WinForms.dll'
     if ((Test-Path $wvCore) -and (Test-Path $wvForms)) {
-        Add-Type -Path $wvCore
-        Add-Type -Path $wvForms
-        $files += 'Window.cs'
-        $refs += 'System.Drawing', $wvCore, $wvForms
+        # files of a zip downloaded from the internet carry a "from the internet" mark and .NET refuses to load such DLLs
+        Get-ChildItem -Path $wv -File | Unblock-File -ErrorAction SilentlyContinue
+        try {
+            Add-Type -Path $wvCore
+            Add-Type -Path $wvForms
+            $files += 'Window.cs'
+            $refs += 'System.Drawing', $wvCore, $wvForms
+        }
+        catch {
+            # no window then: the console UI runs and its log says why
+            $env:GC_WV_WHY = 'WebView2 не загрузился: ' + $_.Exception.Message
+            $files += 'WindowStub.cs'
+        }
     }
     else { $files += 'WindowStub.cs' }
     $src = $files | ForEach-Object { Join-Path $root $_ }
