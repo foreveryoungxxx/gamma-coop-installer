@@ -26,6 +26,7 @@ namespace GammaCoop
     public class EditState
     {
         public const int Max = 80;
+        public int Limit = Max;   // the window UI raises it: a path pasted into the page must not be cut
         public string Text = "";
         public int Pos = 0, Sel = -1;
 
@@ -33,8 +34,8 @@ namespace GammaCoop
         public int SelStart { get { return HasSel ? Math.Min(Sel, Pos) : Pos; } }
         public int SelEnd { get { return HasSel ? Math.Max(Sel, Pos) : Pos; } }
 
-        public void Open(string s) { Text = s.Length > Max ? s.Substring(0, Max) : s; Pos = Text.Length; Sel = 0; }
-        public void Replace(string s) { Text = s.Length > Max ? s.Substring(0, Max) : s; Pos = Text.Length; Sel = -1; }
+        public void Open(string s) { Text = s.Length > Limit ? s.Substring(0, Limit) : s; Pos = Text.Length; Sel = 0; }
+        public void Replace(string s) { Text = s.Length > Limit ? s.Substring(0, Limit) : s; Pos = Text.Length; Sel = -1; }
         public void SelectAll() { Sel = 0; Pos = Text.Length; }
 
         public bool DeleteSel()
@@ -49,7 +50,7 @@ namespace GammaCoop
         public void Insert(char c)
         {
             DeleteSel();
-            if (Text.Length >= Max) return;
+            if (Text.Length >= Limit) return;
             Text = Text.Substring(0, Pos) + c + Text.Substring(Pos);
             Pos++;
         }
@@ -190,10 +191,18 @@ namespace GammaCoop
         int gw = W, gh = H, ox = 0, oy = 0, sh = 0, br = 18;
         readonly StringBuilder sb = new StringBuilder(32768);
 
-        public static int Run(string rootDir, bool headless, int frames, bool simulate)
+        // window: the WebView2 window (falls back to the console UI if it cannot start); false = the console UI (-Console)
+        public static int Run(string rootDir, bool headless, int frames, bool simulate, bool window)
         {
             App app = new App(rootDir, simulate);
             if (headless) return app.RunHeadless(frames);
+            if (window)
+            {
+                int code; string why;
+                if (app.RunWindow(out code, out why)) return code;
+                app.Log("Окно не открылось: " + why + " — работаю в консоли");
+                if (!app.ShowConsole()) { try { System.Windows.Forms.MessageBox.Show("Не удалось открыть окно установщика:\n" + why, "G.A.M.M.A. Coop", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error); } catch (Exception) { } return 1; }
+            }
             return app.RunTui();
         }
 
@@ -645,7 +654,7 @@ namespace GammaCoop
                 s = b.ToString();
             }
             PutC(19, s, Tone[7]);
-            PutC(20, "GAMMA Coop  ·  установщик " + Coop.CurrentVersion + "  ·  для GAMMA " + Coop.GammaVer + "  ·  xrRazom " + Coop.XrrazomVer, CMuted);
+            PutC(20, "G.A.M.M.A. Coop  ·  установщик " + Coop.CurrentVersion + "  ·  для G.A.M.M.A. " + Coop.GammaVer + "  ·  xrRazom " + Coop.XrrazomVer, CMuted);
         }
 
         static int StCol(string st)
@@ -674,6 +683,58 @@ namespace GammaCoop
             Put(x + 2, y, Trunc(text, width - 2), tc);
         }
 
+        // ---- text shared by the console screen and the window (View.cs); the caller of the first three holds lk
+        static readonly string[] ModNames = { "кооп xrRazom 1.5", "озвучка по группировкам", "выключить 6 «тарковских» озвучек", "Discord RPC" };
+
+        string VpnText(string spin, out int c)
+        {
+            Check g = Get("github"), m = Get("mirror");
+            if (g.Status == "pending" || m.Status == "pending") { c = CMuted; return "VPN: проверяю скорость " + spin; }
+            if (ghSpeed >= 1.0 && mirSpeed >= 1.0) { c = COk; return "VPN: не нужен, всё открывается напрямую"; }
+            c = CWarn; return "VPN: GitHub/зеркало медленные — включи свой VPN и нажми [R]";
+        }
+
+        string FolderText(out int c)
+        {
+            string l24 = "  Anomaly  +  G.A.M.M.A."; c = CMuted;
+            if (pathErr != null) { l24 = pathErr; c = CBad; }
+            else if (fstate == FolderState.Foreign) { l24 = "В папке уже есть файлы (" + fcount + " шт.) ✗"; c = CBad; }
+            else if (fstate == FolderState.ExistingGamma) { l24 = "уже стоит G.A.M.M.A. — можно [K] починить"; c = CWarn; }
+            else if (Resumable() && fprog.Running) { l24 = "прошлый запуск оборвался — продолжу"; c = CWarn; }
+            return l24;
+        }
+
+        string DiskText(string spin, out int c3)
+        {
+            Check cs = Get("space"), cd = Get("disktype");
+            string line3;
+            if (cs.Status == "pending" || cd.Status == "pending")
+            {
+                line3 = "проверяю диск " + spin; c3 = CMuted;
+            }
+            else
+            {
+                string freePart = freeGb >= 0 ? freeGb.ToString("F0", CultureInfo.InvariantCulture) + " ГБ свободно · нужно 150" : "диск недоступен";
+                string typePart;
+                if (diskType == "SSD") typePart = "SSD ✓";
+                else if (diskType == "HDD") typePart = "HDD !";
+                else if (diskType == "EXT") typePart = "внешний диск ✗";
+                else typePart = "тип ?";
+                line3 = freePart + " · " + typePart;
+                if (cs.Status == "fail") line3 += " · мало места ✗";
+                c3 = (cs.Status == "fail" || cd.Status == "fail") ? CBad : ((cs.Status == "warn" || cd.Status == "warn") ? CWarn : COk);
+            }
+            return line3;
+        }
+
+        // the key line of the install step 1 / consent screen
+        string InstallKeysText()
+        {
+            if (screen == 1) return "[Enter] Согласен и начать   [Esc] Назад";
+            if (editing) return "[Enter] Сохранить   [Ctrl+V] Заменить путь   [Esc] Отмена";
+            return (Resumable() ? "[Enter] Продолжить   " : "[Enter] Начать   ") + (repairAvail ? "[K] Починить кооп   " : "") + "[P] Папка   [1-4] Моды   [R] Проверить снова   [Esc] В меню   [Q] Выход";
+        }
+
         void DrawScreen(double t, int w, int h)
         {
             Setup(w, h);
@@ -690,51 +751,25 @@ namespace GammaCoop
                 // VPN summary (row 21)
                 Check g = Get("github"), m = Get("mirror");
                 string rl = ResumeLine();
+                string spinCh = Spin[(int)(t * 12) % Spin.Length].ToString();
                 if (rl != null) Markup((W - Math.Min(rl.Length, W - 2)) / 2, 21, Trunc(rl, W - 2), fprog.Finished ? COk : CWarn);
-                else if (g.Status == "pending" || m.Status == "pending")
-                    PutC(21, "VPN: проверяю скорость " + Spin[(int)(t * 12) % Spin.Length], CMuted);
-                else if (ghSpeed >= 1.0 && mirSpeed >= 1.0)
-                    PutC(21, "VPN: не нужен, всё открывается напрямую", COk);
-                else
-                    PutC(21, "VPN: GitHub/зеркало медленные — включи свой VPN и нажми [R]", CWarn);
+                else { int vc; string vt = VpnText(spinCh, out vc); PutC(21, vt, vc); }
 
                 // PATH panel
                 Box(3, 22, 48, 27, "ПУТЬ");
                 Put(5, 23, Trunc(root, 42), CText);
-                string l24 = "  Anomaly  +  GAMMA"; int c24 = CMuted;
-                if (pathErr != null) { l24 = pathErr; c24 = CBad; }
-                else if (fstate == FolderState.Foreign) { l24 = "В папке уже есть файлы (" + fcount + " шт.) ✗"; c24 = CBad; }
-                else if (fstate == FolderState.ExistingGamma) { l24 = "уже стоит GAMMA — можно [K] починить"; c24 = CWarn; }
-                else if (Resumable() && fprog.Running) { l24 = "прошлый запуск оборвался — продолжу"; c24 = CWarn; }
+                int c24; string l24 = FolderText(out c24);
                 Put(5, 24, Trunc(l24, 42), c24);
-                Check cs = Get("space"), cd = Get("disktype");
-                string line3; int c3;
-                if (cs.Status == "pending" || cd.Status == "pending")
-                {
-                    line3 = "проверяю диск " + Spin[(int)(t * 12) % Spin.Length]; c3 = CMuted;
-                }
-                else
-                {
-                    string freePart = freeGb >= 0 ? freeGb.ToString("F0", CultureInfo.InvariantCulture) + " ГБ свободно · нужно 150" : "диск недоступен";
-                    string typePart;
-                    if (diskType == "SSD") typePart = "SSD ✓";
-                    else if (diskType == "HDD") typePart = "HDD !";
-                    else if (diskType == "EXT") typePart = "внешний диск ✗";
-                    else typePart = "тип ?";
-                    line3 = freePart + " · " + typePart;
-                    if (cs.Status == "fail") line3 += " · мало места ✗";
-                    c3 = (cs.Status == "fail" || cd.Status == "fail") ? CBad : ((cs.Status == "warn" || cd.Status == "warn") ? CWarn : COk);
-                }
+                int c3; string line3 = DiskText(spinCh, out c3);
                 Put(5, 25, Trunc(line3, 42), c3);
                 Markup(5, 26, "[P] сменить папку", CMuted);
 
                 // MODS panel
                 Box(51, 22, 96, 27, "МОДЫ");
-                string[] modNames = { "кооп xrRazom 1.5", "озвучка по группировкам", "выключить 6 «тарковских» озвучек", "Discord RPC" };
                 for (int i = 0; i < 4; i++)
                 {
                     Put(53, 23 + i, mods[i] ? "[x]" : "[ ]", mods[i] ? COk : CDim);
-                    Put(57, 23 + i, modNames[i], mods[i] ? CText : CMuted);
+                    Put(57, 23 + i, ModNames[i], mods[i] ? CText : CMuted);
                 }
 
                 // CHECKS panel
@@ -750,17 +785,14 @@ namespace GammaCoop
             }
 
             // row 34: context-aware hotkeys / message
-            string hk;
-            if (screen == 1) hk = "[Enter] Согласен и начать   [Esc] Назад";
-            else if (editing) hk = "[Enter] Сохранить   [Ctrl+V] Заменить путь   [Esc] Отмена";
-            else hk = (Resumable() ? "[Enter] Продолжить   " : "[Enter] Начать   ") + (repairAvail ? "[K] Починить кооп   " : "") + "[P] Папка   [1-4] Моды   [R] Проверить снова   [Esc] В меню   [Q] Выход";
+            string hk = InstallKeysText();
             if (screen == 0 && !editing && msg != null && now < msgUntil) PutC(34, msg, msgColor);
             else Markup((W - hk.Length) / 2, 34, hk, CMuted);
             PutC(35, "Ctrl + плюс / Ctrl + минус — крупнее/мельче", CDim);
 
             if (editing)
             {
-                string h1 = @"Введи полный путь к папке, например D:\GAMES\STALKER_GAMMA (без пробелов и русских букв)";
+                string h1 = InstallPathHint;
                 int bw = h1.Length + 6, x1 = (W - bw) / 2;
                 Fill(x1, 14, x1 + bw, 20);
                 Box(x1, 14, x1 + bw, 20, "ПАПКА");
@@ -868,7 +900,7 @@ namespace GammaCoop
                 return "Тут нечего чинить — нужна папка, где уже стоит игра";
             }
             if (fstate == FolderState.Foreign) return Safety.ForeignText(fcount);
-            if (fstate == FolderState.ExistingGamma) return "Тут уже стоит GAMMA. Починить кооп — [K]; для новой установки выбери пустую папку";
+            if (fstate == FolderState.ExistingGamma) return "Тут уже стоит G.A.M.M.A. Починить кооп — [K]; для новой установки выбери пустую папку";
             if (fstate == FolderState.Ours && fprog != null && fprog.Finished) return "Уже установлено. Починить кооп — [K]";
             return null;
         }
@@ -906,7 +938,7 @@ namespace GammaCoop
             {
                 string pt = PasteText();
                 if (pt.Length == 0) SetMsg("Буфер обмена пуст или недоступен", CWarn, 3);
-                else { editing = true; ed.Replace(pt); lastCharT = -1; }
+                else { editing = true; ed.Replace(pt); lastCharT = -1; editSeq++; }
                 return;
             }
             if (editing)
@@ -955,7 +987,7 @@ namespace GammaCoop
                 case ConsoleKey.Escape:
                     HubHome(); break;
                 case ConsoleKey.P:
-                    editing = true; ed.Open(root); break;
+                    editing = true; ed.Open(root); editSeq++; break;
                 case ConsoleKey.R:
                     Log("Повторная проверка"); RefreshFolder(); StartAll(); break;
                 case ConsoleKey.K:
@@ -1084,6 +1116,21 @@ namespace GammaCoop
 
         static Mutex singleInstance;
 
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+
+        // the window UI could not start: bring up the (hidden) console of this process for the console UI; false = there is no console
+        bool ShowConsole()
+        {
+            try
+            {
+                IntPtr h = GetConsoleWindow();
+                if (h == IntPtr.Zero) return false;
+                ShowWindow(h, 1);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
         int RunTui()
         {
             bool first = true;
@@ -1122,7 +1169,7 @@ namespace GammaCoop
             }
             catch (Exception) { }
 
-                try { Console.Title = "GAMMA Coop — установщик " + Coop.CurrentVersion; } catch (Exception) { }
+                try { Console.Title = "G.A.M.M.A. Coop — установщик " + Coop.CurrentVersion; } catch (Exception) { }
                 o = Console.Out;
                 o.Write("\x1b[?1049h\x1b[?25l\x1b[2J");
                 Log("Сон ПК запрещён, TUI запущен");
@@ -1146,6 +1193,7 @@ namespace GammaCoop
                     double nowT = sw.Elapsed.TotalSeconds;
                     if (eng != null && simulate) eng.Pump((nowT - lastPump) * 30);
                     lastPump = nowT;
+                    if (screen == 2 && eng != null) TickInstall();
                     int cw = W, chh = H;
                     try { cw = Console.WindowWidth; chh = Console.WindowHeight; } catch (Exception) { }
                     string outp = null;

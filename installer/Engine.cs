@@ -81,7 +81,7 @@ namespace GammaCoop
     {
         public const long ExpectedBytes = 52L * 1073741824L;
         public static readonly string[] StageNames = {
-            "Программа установки", "Настройка", "Anomaly 1.5.3", "Репозитории GAMMA", "Моды",
+            "Программа установки", "Настройка", "Anomaly 1.5.3", "Репозитории G.A.M.M.A.", "Моды",
             "Проверка Anomaly", "Уборка архива Anomaly",
             "Кооп xrRazom и озвучка", "Библиотеки Visual C++", "Ярлык и инструкция" };
         const string RateText = "ModDb temporarily blocked you";
@@ -202,7 +202,7 @@ namespace GammaCoop
         static int StageOf(string name)
         {
             if (name.StartsWith("Кооп-пакет")) return 7;
-            if (name.StartsWith("База GAMMA")) return 3;
+            if (name.StartsWith("База G.A.M.M.A.")) return 3;
             if (name.StartsWith("vc_redist")) return 8;
             string n = name.ToLowerInvariant().Replace("_", "").Replace("-", "").Replace(" ", "");
             if (n.Contains("stalkergamma") || n.Contains("gammalargefiles") || n.Contains("teivazanomalygunslinger") || n.Contains("gammasetup")) return 3;
@@ -720,7 +720,7 @@ namespace GammaCoop
         {
             try
             {
-                Action<double, string> pr = delegate (double f, string w) { Progress("База GAMMA", "Extract", f, 0, 0, false, 0, 0, f >= 1.0, 3); };
+                Action<double, string> pr = delegate (double f, string w) { Progress("База G.A.M.M.A.", "Extract", f, 0, 0, false, 0, 0, f >= 1.0, 3); };
                 string bz = null;
                 try { bz = Coop.PickBaseZip(Finder.FindBaseFiles(root, appDir), pass.Repos); } catch (Exception) { }
                 Coop.PrepareBase(root, pass.Repos, bz, log, pr, delegate () { return abort != null; });
@@ -880,7 +880,7 @@ namespace GammaCoop
             if (!File.Exists(InstalledListJson(root)))
             {
                 StopModList();
-                Fail("Обновить GAMMA по частям нельзя: нет списка установленных модов (его пишет только полная установка этим установщиком). Применяй сборку без [U].");
+                Fail("Обновить G.A.M.M.A. по частям нельзя: нет списка установленных модов (его пишет только полная установка этим установщиком). Применяй сборку без [U].");
                 return false;
             }
             if (!StageBase()) { StopModList(); return false; }   // before the guard: it needs the right "applied commit" markers
@@ -1325,7 +1325,7 @@ namespace GammaCoop
             e.Add(Raw(3.4, "{\"type\":\"log\",\"level\":\"Information\",\"message\":\"Обновление: 2 репозитория и 4 мода отличаются, Anomaly не трогаю\"}"));
             double t = 3.5;
             e.Add(Raw(t, "{\"type\":\"log\",\"level\":\"Information\",\"message\":\"База GAMMA: беру из твоей установки GAMMA — без интернета\"}"));
-            for (int k = 1; k <= 4; k++) e.Add(Prg(t + k * 0.5, "База GAMMA", "Extract", k / 4.0, 0, 0, 0, 0, false));
+            for (int k = 1; k <= 4; k++) e.Add(Prg(t + k * 0.5, "База G.A.M.M.A.", "Extract", k / 4.0, 0, 0, 0, 0, false));
             t += 2.5;
             string[] repos = { "Stalker_GAMMA", "gamma_large_files_v2" };
             for (int i = 0; i < repos.Length; i++)

@@ -14,7 +14,7 @@ namespace GammaCoop
     {
         public static readonly string[] Ids = { "tool", "config", "install", "check", "coop", "vc", "shortcut" };
         public static readonly string[] Names = {
-            "Программа установки", "Настройка", "Anomaly, GAMMA и моды", "Проверка Anomaly",
+            "Программа установки", "Настройка", "Anomaly, G.A.M.M.A. и моды", "Проверка Anomaly",
             "Кооп xrRazom и озвучка", "Библиотеки Visual C++", "Ярлык и инструкция" };
         const string TimeFmt = "yyyy-MM-dd'T'HH:mm:ss";
 

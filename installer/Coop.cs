@@ -433,7 +433,7 @@ namespace GammaCoop
         static HashSet<string> StockNames(string passportDir)
         {
             string f = System.IO.Path.Combine(passportDir, "modlist.stock.txt");
-            if (!File.Exists(f)) throw new Exception("Нет списка стандартных модов GAMMA: " + f);
+            if (!File.Exists(f)) throw new Exception("Нет списка стандартных модов G.A.M.M.A.: " + f);
             HashSet<string> h = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string line in File.ReadAllLines(f, Encoding.UTF8))
                 if (line.Length > 1 && (line[0] == '+' || line[0] == '-')) h.Add(line.Substring(1).TrimEnd());
@@ -1832,7 +1832,7 @@ namespace GammaCoop
                 if (names.Count == before) { log("Мод «" + m + "» пустой — пропускаю"); continue; }
                 mods.Add(m);
             }
-            if (mods.Count == 0) throw new Exception("В профиле " + profile + " нет включённых модов, которых нет в стандартной GAMMA — собирать нечего.");
+            if (mods.Count == 0) throw new Exception("В профиле " + profile + " нет включённых модов, которых нет в стандартной G.A.M.M.A. — собирать нечего.");
             foreach (string b in BinFiles)
             {
                 string f = System.IO.Path.Combine(anomaly, @"bin\" + b);

@@ -563,7 +563,7 @@ static class Launcher
             if (nb == null) return false;
             Log("new build found: " + nb[0] + " id " + nb[1]);
             DialogResult r = MessageBox.Show("Найдена новая сборка (" + nb[2] + ", с компьютера " + nb[3] + "). Обновить перед игрой?",
-                "GAMMA Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "G.A.M.M.A. Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) { RememberSkip(nb[1]); return false; }
             string req = Path.Combine(root, @"GAMMA Coop\app\installer\load_request.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(req));
@@ -602,7 +602,7 @@ static class Launcher
                 created = dt.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
             Application.EnableVisualStyles();
             Form f = new Form();
-            f.Text = "GAMMA Coop"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.ControlBox = false; f.MaximizeBox = false; f.MinimizeBox = false;
+            f.Text = "G.A.M.M.A. Coop"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.ControlBox = false; f.MaximizeBox = false; f.MinimizeBox = false;
             f.StartPosition = FormStartPosition.CenterScreen; f.TopMost = true; f.ClientSize = new Size(440, 126);
             Label lbl = new Label();
             lbl.SetBounds(12, 12, 416, 40);
@@ -645,7 +645,7 @@ static class Launcher
             if (err != null)
             {
                 Log("sync: update from host failed: " + err);
-                MessageBox.Show("Не удалось обновиться с компьютера хоста: " + err.Message + ". Запускаю игру на текущей сборке.", "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Не удалось обновиться с компьютера хоста: " + err.Message + ". Запускаю игру на текущей сборке.", "G.A.M.M.A. Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
             if (zip == null) { Log("sync: cancelled by the user"); RememberSkip(pr.BuildId); return false; }
@@ -659,7 +659,7 @@ static class Launcher
         catch (Exception e)
         {
             Log("sync: update from host failed: " + e.Message);
-            try { MessageBox.Show("Не удалось обновиться с компьютера хоста: " + e.Message + ". Запускаю игру на текущей сборке.", "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch (Exception) { }
+            try { MessageBox.Show("Не удалось обновиться с компьютера хоста: " + e.Message + ". Запускаю игру на текущей сборке.", "G.A.M.M.A. Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch (Exception) { }
             return false;
         }
     }
@@ -738,8 +738,8 @@ static class Launcher
         string mo = Path.Combine(gammaDir, "ModOrganizer.exe");
         if (!File.Exists(mo))
         {
-            MessageBox.Show("Не найден файл GAMMA\\ModOrganizer.exe рядом с лаунчером.\nУстановите GAMMA Coop заново или положите «GAMMA Coop.exe» в папку с GAMMA и ANOMALY.",
-                "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("Не найден файл GAMMA\\ModOrganizer.exe рядом с лаунчером.\nУстановите G.A.M.M.A. Coop заново или положите «GAMMA Coop.exe» в папку с GAMMA и ANOMALY.",
+                "G.A.M.M.A. Coop", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
 
@@ -783,7 +783,7 @@ static class Launcher
             try
             {
                 string msg = "Игра вылетела. Лог и дамп сохранены: GAMMA Coop\\crash_logs\\" + Path.GetFileName(folder) + "\n\nОткрыть папку?";
-                if (MessageBox.Show(msg, "GAMMA Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                if (MessageBox.Show(msg, "G.A.M.M.A. Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                     Process.Start("explorer.exe", "\"" + folder + "\"");
             }
             catch (Exception e) { Log("crash notice failed: " + e.Message); }
@@ -822,11 +822,11 @@ static class Launcher
                 {
                     MessageBox.Show("Ты поменял моды после последней сборки (" + r.ReferenceWhen + "):\n" + r.Summary(5)
                         + "\n\nДруг с этой сборкой не совпадёт. Сделай новую сборку: ярлык GAMMA Coop с Shift → [3], и отправь другу.",
-                        "GAMMA Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        "G.A.M.M.A. Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
                 else if (MessageBox.Show("Твоя игра отличается от сборки хоста (сборка от " + r.ReferenceWhen + "):\n" + r.Summary(5)
-                    + "\n\nТак xrRazom может не пустить в игру или будет рассинхрон.\nОткрыть GAMMA Coop, чтобы починить? (там [5] Проверить целостность → [4] Починить кооп)",
-                    "GAMMA Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    + "\n\nТак xrRazom может не пустить в игру или будет рассинхрон.\nОткрыть G.A.M.M.A. Coop, чтобы починить? (там [5] Проверить целостность → [4] Починить кооп)",
+                    "G.A.M.M.A. Coop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                     OpenHub();
             }
             catch (Exception e) { Log("sync notice failed: " + e.Message); }

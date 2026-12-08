@@ -353,7 +353,7 @@ namespace GammaCoop
         {
             List<string> parts = new List<string>();
             if (have.Count > 0) parts.Add("уже есть у тебя: " + string.Join(", ", have.ToArray()));
-            if (own.Count > 0) parts.Add("беру из твоей установки GAMMA, без интернета: " + string.Join(", ", own.ToArray()));
+            if (own.Count > 0) parts.Add("беру из твоей установки G.A.M.M.A., без интернета: " + string.Join(", ", own.ToArray()));
             if (zip.Count > 0) parts.Add("беру из файла базы хоста: " + string.Join(", ", zip.ToArray()));
             if (net.Count > 0)
             {
@@ -362,7 +362,7 @@ namespace GammaCoop
                 parts.Add("придётся качать с GitHub: " + string.Join(", ", net.ToArray())
                     + (big ? " — около 5–6 ГБ, может идти часами. Быстрее попросить у хоста файл базы (у хоста клавиша [G])" : " (немного)"));
             }
-            return parts.Count == 0 ? "База GAMMA: ничего готовить не нужно" : "База GAMMA — " + string.Join("; ", parts.ToArray());
+            return parts.Count == 0 ? "База G.A.M.M.A.: ничего готовить не нужно" : "База G.A.M.M.A. — " + string.Join("; ", parts.ToArray());
         }
 
         // one line for the diff screen: where the base of the given repos will come from (nothing is copied)
@@ -407,13 +407,13 @@ namespace GammaCoop
                     if (w == "own")
                     {
                         if (log != null) log("База " + repo + ": беру из твоей установки GAMMA — без интернета");
-                        if (SeedBare(System.IO.Path.Combine(res, repo + @"\.git"), dest, "База GAMMA: " + repo, log, prog, aborted)) { if (HasObject(dest, sha)) { own.Add(repo); continue; } w = "net"; }
+                        if (SeedBare(System.IO.Path.Combine(res, repo + @"\.git"), dest, "База G.A.M.M.A.: " + repo, log, prog, aborted)) { if (HasObject(dest, sha)) { own.Add(repo); continue; } w = "net"; }
                         else break;
                     }
                     if (w == "zip")
                     {
                         if (log != null) log("База " + repo + ": беру из файла базы хоста " + baseZip);
-                        if (ExtractBase(baseZip, repo, sha, dest, "База GAMMA: " + repo, log, prog, aborted)) { zip.Add(repo); continue; }
+                        if (ExtractBase(baseZip, repo, sha, dest, "База G.A.M.M.A.: " + repo, log, prog, aborted)) { zip.Add(repo); continue; }
                         if (aborted != null && aborted()) break;
                         w = "net";
                     }
@@ -521,7 +521,7 @@ namespace GammaCoop
             catch (ArgumentException) { }
             catch (IOException) { }
 
-            BaseTick t = new BaseTick(prog, grand, "пакую базу GAMMA");
+            BaseTick t = new BaseTick(prog, grand, "пакую базу G.A.M.M.A.");
             byte[] buf = new byte[1048576];
             bool stopped = false;
             try

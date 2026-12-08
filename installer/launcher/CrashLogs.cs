@@ -149,7 +149,7 @@ public static class CrashLogs
     {
         List<string> o = new List<string>();
         string cause = "";
-        o.Add("Вылет игры GAMMA Coop");
+        o.Add("Вылет игры G.A.M.M.A. Coop");
         o.Add("Время вылета: " + when.ToString("dd.MM.yyyy HH:mm:ss", CultureInfo.InvariantCulture));
         string exeName = null;
         string dumpLine = null;

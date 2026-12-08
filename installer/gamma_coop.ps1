@@ -1,15 +1,29 @@
 ﻿param(
     [switch]$Headless,
     [int]$Frames = 0,
-    [switch]$Simulate
+    [switch]$Simulate,
+    [switch]$Console
 )
 
 $root = $PSScriptRoot
 $code = 0
 try {
-    $src = 'Tui.cs', 'Engine.cs', 'Coop.cs', 'CoopBase.cs', 'Keys.cs', 'Graphics.cs', 'InstallUi.cs', 'Safety.cs', 'Progress.cs', 'Finder.cs', 'Hub.cs', 'Integrity.cs', 'FastZip.cs', 'UpdateGuard.cs', 'SimTests.cs', 'launcher\CrashLogs.cs', 'launcher\SyncCheck.cs' | ForEach-Object { Join-Path $root $_ }
-    Add-Type -Path $src -ReferencedAssemblies 'System.Core', 'System.Management', 'System.Web.Extensions', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Windows.Forms'
-    $code = [GammaCoop.App]::Run($root, [bool]$Headless, $Frames, [bool]$Simulate)
+    $files = 'Tui.cs', 'Engine.cs', 'Coop.cs', 'CoopBase.cs', 'Keys.cs', 'Graphics.cs', 'InstallUi.cs', 'Safety.cs', 'Progress.cs', 'Finder.cs', 'Hub.cs', 'View.cs', 'Integrity.cs', 'FastZip.cs', 'UpdateGuard.cs', 'SimTests.cs', 'launcher\CrashLogs.cs', 'launcher\SyncCheck.cs'
+    $refs = 'System.Core', 'System.Management', 'System.Web.Extensions', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Windows.Forms'
+    # the window needs the WebView2 DLLs (installer\webview2); without them a stub is compiled and the console UI runs
+    $wv = Join-Path $root 'webview2'
+    $wvCore = Join-Path $wv 'Microsoft.Web.WebView2.Core.dll'
+    $wvForms = Join-Path $wv 'Microsoft.Web.WebView2.WinForms.dll'
+    if ((Test-Path $wvCore) -and (Test-Path $wvForms)) {
+        Add-Type -Path $wvCore
+        Add-Type -Path $wvForms
+        $files += 'Window.cs'
+        $refs += 'System.Drawing', $wvCore, $wvForms
+    }
+    else { $files += 'WindowStub.cs' }
+    $src = $files | ForEach-Object { Join-Path $root $_ }
+    Add-Type -Path $src -ReferencedAssemblies $refs
+    $code = [GammaCoop.App]::Run($root, [bool]$Headless, $Frames, [bool]$Simulate, (-not $Console))
 }
 catch {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -24,8 +38,15 @@ catch {
     Write-Host "Подробности записаны в файл: $logFile"
     $code = 1
     if (-not $Headless) {
-        Write-Host 'Нажми любую клавишу, чтобы закрыть окно...'
-        try { $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') } catch { Start-Sleep -Seconds 10 }
+        # the console may be hidden (window mode): say it in a message box too
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            [void][System.Windows.Forms.MessageBox]::Show("Установщик упал с ошибкой:`n$($_.Exception.Message)`n`nПодробности в файле:`n$logFile", 'G.A.M.M.A. Coop', 'OK', 'Error')
+        } catch { }
+        if ($Console) {
+            Write-Host 'Нажми любую клавишу, чтобы закрыть окно...'
+            try { $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') } catch { Start-Sleep -Seconds 10 }
+        }
     }
 }
 exit $code

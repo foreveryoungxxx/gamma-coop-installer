@@ -100,7 +100,7 @@ namespace GammaCoop
         void DrawConsent()
         {
             List<string> l = new List<string>(); List<int> c = new List<int>();
-            foreach (string s in Wrap("Установщик добавит папки Anomaly, GAMMA и cache в исключения Windows Defender — так требует гайд GAMMA, иначе антивирус ломает файлы. Защиту он не выключает.", 80)) Ln(l, c, s, CText);
+            foreach (string s in Wrap("Установщик добавит папки Anomaly, GAMMA и cache в исключения Windows Defender — так требует гайд G.A.M.M.A., иначе антивирус ломает файлы. Защиту он не выключает.", 80)) Ln(l, c, s, CText);
             Ln(l, c, "", CText);
             Ln(l, c, "Включит поддержку длинных путей Windows.", CText);
             Ln(l, c, "", CText);
@@ -109,22 +109,138 @@ namespace GammaCoop
         }
 
         // ------------------------------------------------------------ progress screen
-        void DrawInstall(double t)
+        // one step of the install screen's bookkeeping, before every frame (console and window)
+        void TickInstall()
         {
             if (stopping && !eng.WorkerBusy) { FinishStop(); return; }
             eng.Tick();
+        }
+
+        // ---- text shared by the console screen and the window (View.cs); the caller holds eng.L
+        string ProgHead(Phase ph, string spin, out int hc)
+        {
+            if (ph == Phase.Paused) { hc = CWarn; return "ПАУЗА — [P] продолжить"; }
+            if (ph == Phase.RateLimit) { hc = CWarn; return "ждём ModDB… продолжу сам"; }
+            if (ph == Phase.Failed) { hc = CBad; return "остановлено из-за ошибки"; }
+            if (ph == Phase.Done) { hc = COk; return "готово"; }
+            hc = CMuted; return ("идёт установка " + spin).TrimEnd();
+        }
+
+        string ProgKeysText(Phase ph)
+        {
+            if (ph == Phase.Paused) return "[P] Продолжить   [L] Последние строки лога   [Esc] Остановить";
+            if (ph == Phase.RateLimit) return "[Enter] Попробовать сейчас   [L] Лог   [Esc] Остановить";
+            if (ph == Phase.Failed) return "[Enter] Повторить с места   [L] Лог   [Esc] Выйти";
+            if (ph == Phase.Done) return "[Enter] Запустить игру   [I] Инструкция   [Esc] Выход";
+            return "[P] Пауза   [L] Последние строки лога   [Esc] Остановить (продолжит с места)";
+        }
+
+        // "412 / 578" of the busiest counted stage, "" if nothing is counted yet
+        string ProgCount()
+        {
+            int sc = eng.StTot[4] > 0 ? 4 : (eng.StTot[3] > 0 ? 3 : 2);
+            for (int j = 4; j >= 2; j--) if (eng.StAny[j]) { sc = j; break; }
+            return eng.StTot[sc] > 0 ? eng.StCmp[sc] + " / " + eng.StTot[sc] : "";
+        }
+
+        // the "скачано … скорость … ~осталось …" line; stats gets the same numbers as {label, value} pairs
+        string ProgStats(Phase ph, double now, List<string[]> stats)
+        {
+            string tl = "скачано " + Gb(eng.DlBytes) + " ГБ";
+            if (stats != null) stats.Add(new string[] { "скачано", Gb(eng.DlBytes) + " ГБ" });
+            if (ph == Phase.Running)
+            {
+                tl += "    скорость " + Mb(eng.Speed) + " МБ/с    ";
+                if (stats != null) stats.Add(new string[] { "скорость", Mb(eng.Speed) + " МБ/с" });
+                if (eng.DlStart < 0 || now - eng.DlStart < 20 || eng.Speed < 1048576.0)
+                {
+                    tl += "осталось: считаю…";
+                    if (stats != null) stats.Add(new string[] { "осталось", "считаю…" });
+                }
+                else
+                {
+                    double rem = Math.Max(0, Engine.ExpectedBytes - eng.CacheBase - eng.DlBytes);
+                    tl += "~осталось " + EtaText(rem / eng.Speed);
+                    if (stats != null) stats.Add(new string[] { "осталось", "~" + EtaText(rem / eng.Speed) });
+                }
+            }
+            return tl;
+        }
+
+        string ConfirmStopText()
+        {
+            return eng.Update ? "Остановить? Изменённые моды будут возвращены как были." : "Остановить? Потом можно продолжить с места.";
+        }
+
+        // ModDB pause: "MM:SS" left and how much of the 65 minutes has passed
+        string HourglassTime(double now, out double frac)
+        {
+            double rem;
+            lock (eng.L) { rem = Math.Max(0, eng.WaitUntil - now); }
+            frac = 1 - rem / (65 * 60);
+            int s = (int)Math.Ceiling(rem);
+            return (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
+        }
+
+        void FailedLines(List<string> l, List<int> c)
+        {
+            string err;
+            lock (eng.L) { err = eng.Error; }
+            Ln(l, c, "Установка остановилась с ошибкой:", CBad);
+            Ln(l, c, "", CText);
+            int n = 0;
+            foreach (string raw in err.Replace("\r", "").Split('\n'))
+            {
+                if (raw.Trim().Length == 0) continue;
+                foreach (string w in Wrap(raw.Trim(), 80)) { if (n >= 3) break; Ln(l, c, w, CText); n++; }
+                if (n >= 3) break;
+            }
+        }
+
+        // the "done" dialog: 0 = the check mark, 1 = the headline, 2 = a spacer, then the details
+        void DoneLines(List<string> l, List<int> c)
+        {
+            double gbDl, freed, mins;
+            string note;
+            bool reboot, rep;
+            IntegrityResult cr; string cerr;
+            lock (eng.L) { gbDl = eng.DlBytes / 1073741824.0; freed = eng.FreedGb; mins = (eng.FinishedAt - eng.StartedAt) / 60.0; note = eng.Note; reboot = eng.NeedReboot; rep = eng.Repair; cr = eng.CheckRes; cerr = eng.CheckErr; }
+            Ln(l, c, "✓", COk);
+            Ln(l, c, eng.RepairZip != null ? "Готово. Моды из файла починки установлены." : (eng.Load ? "Готово. Сборка применена." : (rep ? "Готово. Кооп починен." : "Готово. " + pass.Name + " стоит в " + root + ".")), Tone[7]);
+            Ln(l, c, "", CText);
+            Ln(l, c, "На рабочем столе: ярлык «GAMMA Coop» (с зажатым Shift — открывает это окно) и инструкция.", CText);
+            Ln(l, c, "", CText);
+            if (!rep)
+            {
+                string st = "скачано " + gbDl.ToString("F1", Inv) + " ГБ за " + ((int)Math.Round(mins)) + " мин";
+                if (freed > 0) st += " · архив Anomaly удалён, свободно +" + freed.ToString("F1", Inv) + " ГБ";
+                Ln(l, c, st, CMuted);
+            }
+            if (note.Length > 0) Ln(l, c, note, CWarn);
+            if (cr != null)
+            {
+                if (cr.Ok) Ln(l, c, cr.Line(), COk);
+                else
+                {
+                    Ln(l, c, "Проверка целостности: проблемы в " + cr.Bad.Count + " модах — игра может вылетать.", CWarn);
+                    Ln(l, c, "Попроси хоста: Сохранить моды для починки → " + NameList(cr.BadNames(), 3), CWarn);
+                    if (cr.CopyPath.Length > 0) Ln(l, c, "Файл для хоста: " + cr.CopyPath, CMuted);
+                }
+            }
+            else if (cerr.Length > 0) Ln(l, c, "Проверка целостности не выполнена: " + cerr, CWarn);
+            if (reboot) Ln(l, c, "Нужна перезагрузка Windows — сделай её перед первым запуском игры.", CWarn);
+        }
+
+        void DrawInstall(double t)
+        {
             double now = eng.Now();
             Phase ph;
             char spin = Spin[(int)(t * 12) % Spin.Length];
             lock (eng.L)
             {
                 ph = eng.Phase;
-                string head; int hc;
-                if (ph == Phase.Paused) { head = "ПАУЗА — [P] продолжить"; hc = CWarn; }
-                else if (ph == Phase.RateLimit) { head = "ждём ModDB… продолжу сам"; hc = CWarn; }
-                else if (ph == Phase.Failed) { head = "остановлено из-за ошибки"; hc = CBad; }
-                else if (ph == Phase.Done) { head = "готово"; hc = COk; }
-                else { head = "идёт установка " + spin; hc = CMuted; }
+                int hc;
+                string head = ProgHead(ph, spin.ToString(), out hc);
                 Markup((W - head.Length) / 2, 21, head, hc);
 
                 Box(3, 22, 96, 33, "УСТАНОВКА · " + pass.Name + " · " + pass.Channel);
@@ -176,34 +292,18 @@ namespace GammaCoop
                 Put(32, 29, "Всего", CMuted);
                 Bar(39, 29, 40, ov, Tone[5]);
                 string ovt = ((int)(ov * 100)).ToString(Inv) + "%";
-                int sc = eng.StTot[4] > 0 ? 4 : (eng.StTot[3] > 0 ? 3 : 2);
-                for (int j = 4; j >= 2; j--) if (eng.StAny[j]) { sc = j; break; }
-                if (eng.StTot[sc] > 0) ovt += "  ·  " + eng.StCmp[sc] + " / " + eng.StTot[sc];
+                string cnt = ProgCount();
+                if (cnt.Length > 0) ovt += "  ·  " + cnt;
                 Put(80, 29, Trunc(ovt, 16), CText);
 
-                string tl = "скачано " + Gb(eng.DlBytes) + " ГБ";
-                if (ph == Phase.Running)
-                {
-                    tl += "    скорость " + Mb(eng.Speed) + " МБ/с    ";
-                    if (eng.DlStart < 0 || now - eng.DlStart < 20 || eng.Speed < 1048576.0) tl += "осталось: считаю…";
-                    else
-                    {
-                        double rem = Math.Max(0, Engine.ExpectedBytes - eng.CacheBase - eng.DlBytes);
-                        tl += "~осталось " + EtaText(rem / eng.Speed);
-                    }
-                }
+                string tl = ProgStats(ph, now, null);
                 Put(32, 30, Trunc(tl, 64), CText);
                 Put(32, 31, "сеть: напрямую · сон ПК запрещён", CDim);
                 Put(32, 32, Trunc("лог: " + Path.GetFileName(logPath), 64), CDim);
             }
 
             // hotkeys
-            string hk;
-            if (ph == Phase.Paused) hk = "[P] Продолжить   [L] Последние строки лога   [Esc] Остановить";
-            else if (ph == Phase.RateLimit) hk = "[Enter] Попробовать сейчас   [L] Лог   [Esc] Остановить";
-            else if (ph == Phase.Failed) hk = "[Enter] Повторить с места   [L] Лог   [Esc] Выйти";
-            else if (ph == Phase.Done) hk = "[Enter] Запустить игру   [I] Инструкция   [Esc] Выход";
-            else hk = "[P] Пауза   [L] Последние строки лога   [Esc] Остановить (продолжит с места)";
+            string hk = ProgKeysText(ph);
             Markup((W - hk.Length) / 2, 34, hk, CMuted);
 
             if (ph == Phase.RateLimit) DrawHourglass(t, now);
@@ -212,8 +312,7 @@ namespace GammaCoop
             if (confirmStop)
             {
                 List<string> l = new List<string>(); List<int> c = new List<int>();
-                if (eng.Update) Ln(l, c, "Остановить? Изменённые моды будут возвращены как были.", CText);
-                else Ln(l, c, "Остановить? Потом можно продолжить с места.", CText);
+                Ln(l, c, ConfirmStopText(), CText);
                 Dialog("ОСТАНОВИТЬ", l, c, "[Enter] Да   [Esc] Нет", 62, true);
             }
             if (stopping)
@@ -228,11 +327,8 @@ namespace GammaCoop
 
         void DrawHourglass(double t, double now)
         {
-            double rem, frac;
-            lock (eng.L) { rem = Math.Max(0, eng.WaitUntil - now); }
-            frac = 1 - rem / (65 * 60);
-            int s = (int)Math.Ceiling(rem);
-            string cd = (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
+            double frac;
+            string cd = HourglassTime(now, out frac);
             bool drip = ((int)(t * 4)) % 2 == 0;
             List<string> l = new List<string>(); List<int> c = new List<int>();
             Ln(l, c, "╒═══════╕", CMuted);
@@ -253,53 +349,15 @@ namespace GammaCoop
 
         void DrawFailed()
         {
-            string err;
-            lock (eng.L) { err = eng.Error; }
             List<string> l = new List<string>(); List<int> c = new List<int>();
-            Ln(l, c, "Установка остановилась с ошибкой:", CBad);
-            Ln(l, c, "", CText);
-            int n = 0;
-            foreach (string raw in err.Replace("\r", "").Split('\n'))
-            {
-                if (raw.Trim().Length == 0) continue;
-                foreach (string w in Wrap(raw.Trim(), 80)) { if (n >= 3) break; Ln(l, c, w, CText); n++; }
-                if (n >= 3) break;
-            }
+            FailedLines(l, c);
             Dialog("ОШИБКА", l, c, "[Enter] Повторить с места   [L] Лог   [Esc] Выйти", 88, false);
         }
 
         void DrawDone()
         {
-            double gbDl, freed, mins;
-            string note;
-            bool reboot, rep;
-            IntegrityResult cr; string cerr;
-            lock (eng.L) { gbDl = eng.DlBytes / 1073741824.0; freed = eng.FreedGb; mins = (eng.FinishedAt - eng.StartedAt) / 60.0; note = eng.Note; reboot = eng.NeedReboot; rep = eng.Repair; cr = eng.CheckRes; cerr = eng.CheckErr; }
             List<string> l = new List<string>(); List<int> c = new List<int>();
-            Ln(l, c, "✓", COk);
-            Ln(l, c, eng.RepairZip != null ? "Готово. Моды из файла починки установлены." : (eng.Load ? "Готово. Сборка применена." : (rep ? "Готово. Кооп починен." : "Готово. " + pass.Name + " стоит в " + root + ".")), Tone[7]);
-            Ln(l, c, "", CText);
-            Ln(l, c, "На рабочем столе: ярлык «GAMMA Coop» (с зажатым Shift — открывает это окно) и инструкция.", CText);
-            Ln(l, c, "", CText);
-            if (!rep)
-            {
-                string st = "скачано " + gbDl.ToString("F1", Inv) + " ГБ за " + ((int)Math.Round(mins)) + " мин";
-                if (freed > 0) st += " · архив Anomaly удалён, свободно +" + freed.ToString("F1", Inv) + " ГБ";
-                Ln(l, c, st, CMuted);
-            }
-            if (note.Length > 0) Ln(l, c, note, CWarn);
-            if (cr != null)
-            {
-                if (cr.Ok) Ln(l, c, cr.Line(), COk);
-                else
-                {
-                    Ln(l, c, "Проверка целостности: проблемы в " + cr.Bad.Count + " модах — игра может вылетать.", CWarn);
-                    Ln(l, c, "Попроси хоста: Сохранить моды для починки → " + NameList(cr.BadNames(), 3), CWarn);
-                    if (cr.CopyPath.Length > 0) Ln(l, c, "Файл для хоста: " + cr.CopyPath, CMuted);
-                }
-            }
-            else if (cerr.Length > 0) Ln(l, c, "Проверка целостности не выполнена: " + cerr, CWarn);
-            if (reboot) Ln(l, c, "Нужна перезагрузка Windows — сделай её перед первым запуском игры.", CWarn);
+            DoneLines(l, c);
             Dialog("ГОТОВО", l, c, "[Enter] Запустить игру   [I] Инструкция   [любая другая клавиша] Выход", 90, true);
         }
 
@@ -547,9 +605,11 @@ namespace GammaCoop
             {
                 double t = 2.5 + n / 24.0;
                 Stopwatch sw = Stopwatch.StartNew();
+                if (screen == 2 && eng != null) TickInstall();
                 DrawScreen(t, W, H);
                 ToAnsi(true);
                 sw.Stop();
+                ViewCheck(label);
                 totalMs += sw.Elapsed.TotalMilliseconds;
                 all.Append("--- frame ").Append(n).Append(' ').Append(label).Append('\n');
                 all.Append(ToPlain());
@@ -616,6 +676,7 @@ namespace GammaCoop
             string hubRes = RunHubSim(emit);
             summary += "," + hubRes;
             summary += "," + RunSelfTests(emit);
+            summary += ",\"viewJson\":\"" + (viewFail.Length == 0 ? "OK" : Esc(viewFail.ToString())) + "\"";
 
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(logPath), "frames_install.txt"), all.ToString(), new UTF8Encoding(true));
             o.WriteLine("{\"sim\":true,\"frames\":" + n + ",\"mainFrames\":" + mainFrames + ",\"simSeconds\":" + simSecs.ToString("F0", Inv) + "," + summary

@@ -38,21 +38,26 @@ namespace GammaCoop
         public Func<ConsoleKeyInfo, bool> OnKey;   // sees every key first; true = handled
         public Action<Page> Draw;                  // custom content inside the box (instead of lines / list)
         public Action Tick;                        // called on every frame while the page is open
+        public string Kind = "generic";            // window UI: which renderer draws the page (see View.cs / ui\mock.js)
+        public Dictionary<string, object> Data;    // window UI: kind-specific data
+        public string PathBrowse = "";             // window UI: the path dialog gets an "Обзор…" button: folder | zip | txt
+        public readonly List<string> WText = new List<string>();   // window UI: the lines as paragraphs (LW does not wrap them)
+        public readonly List<int> WCols = new List<int>();
     }
 
     // the start menu: install / load a build / save a build / repair, and the flows behind them
     public partial class App
     {
         static readonly string[] HubItems = {
-            "Установить GAMMA с нуля",
+            "Установить G.A.M.M.A. с нуля",
             "Загрузить сборку — обновить игру как у друга/хоста",
             "Сохранить сборку — сделать файл для друзей",
             "Починить кооп",
             "Проверить целостность" };
         static readonly string[] HubDesc = {
-            "новая установка Anomaly, GAMMA и кооп в пустую папку",
+            "новая установка Anomaly, G.A.M.M.A. и кооп в пустую папку",
             "найду файл сборки сам (Загрузки, LocalSend, рабочий стол) и покажу, что изменится",
-            "файл с твоими модами для друзей · [H] моды для починки · [G] файл базы GAMMA для друга",
+            "файл с твоими модами для друзей · [H] моды для починки · [G] файл базы G.A.M.M.A. для друга",
             "поставить кооп заново из последней сборки (или применить файл починки от хоста)",
             "сверю моды со списком файлов хоста: что пропало или изменилось, и что делать" };
 
@@ -64,7 +69,8 @@ namespace GammaCoop
         bool syncJobs;                 // headless run: jobs execute inline
         bool pathRelaxed;              // the folder is a game that is already installed: the strict "latin, no spaces" rule does not apply
         bool hEdit;
-        string hEditTitle = "", hEditHint = "", hEditLabel = "Путь: ";
+        string hEditTitle = "", hEditHint = "", hEditLabel = "Путь: ", hEditBrowse = "";
+        int editSeq;                   // window UI: grows whenever the text of a path dialog is replaced from outside (open, paste), so the page knows to refill the input
         Func<string, bool> hEditOk;
         string hRoot, loadFile, loadRoot;
         bool loadAuto, hAuto;          // load_request.txt had "auto": apply a new build without asking, then start the launcher
@@ -134,6 +140,7 @@ namespace GammaCoop
             hubSel = 0;
             if (!simulate && !Resumable() && ((fstate == FolderState.Ours && fprog != null && fprog.Finished) || fstate == FolderState.ExistingGamma)) hubSel = 1;
             CrashCheck();
+            RefreshHubCache();
         }
 
         // ------------------------------------------------------------ [L] Вылеты
@@ -171,6 +178,7 @@ namespace GammaCoop
 
         void StartSyncNotice(string r)
         {
+            hubSync = null;
             if (syncJobs) { ShowSync(SyncCheck.Run(r)); return; }
             Thread th = new Thread(delegate () { syncRes = SyncCheck.Run(r); });
             th.IsBackground = true;
@@ -190,7 +198,14 @@ namespace GammaCoop
         {
             Log("Сверка со сборкой: роль " + (s.Role.Length > 0 ? s.Role : "-") + (s.NoReference ? ", сборки для сверки нет" : "") + ", модов " + s.ModsChecked + ", отличий " + s.Problems.Count
                 + (s.Problems.Count > 0 ? " (" + s.Summary(5) + ")" : "") + ", " + s.Seconds.ToString("0.0", Inv) + " с" + (s.Error.Length > 0 ? ", ошибка: " + s.Error : ""));
-            if (s.Problems.Count == 0) return;
+            if (s.Problems.Count == 0)
+            {
+                if (!s.NoReference && s.Error.Length == 0) hubSync = new string[] { "ok", s.Role == "host" ? "Моды совпадают с последней сохранённой сборкой ✓" : "Игра совпадает со сборкой хоста ✓" };
+                RefreshHubCache();
+                return;
+            }
+            hubSync = new string[] { "warn", s.Role == "host" ? "Моды изменились после последней сборки (" + s.Problems.Count + ") — сделай новую [3]" : "Игра отличается от сборки хоста (" + s.Problems.Count + " модов) — смотри [5]" };
+            RefreshHubCache();
             if (s.Role == "host") SetMsg("Моды изменились после последней сборки (" + s.Problems.Count + ") — сделай новую [3]", CWarn, 12);
             else SetMsg("Игра отличается от сборки хоста (" + s.Problems.Count + " модов) — смотри [5]", CWarn, 12);
         }
@@ -208,6 +223,7 @@ namespace GammaCoop
             CrashLogs.Collect(r, out last);
             List<string[]> list = CrashLogs.List(r);
             Page p = NewPage("ВЫЛЕТЫ");
+            p.Kind = "crashes";
             LW(p, "Сохраняются сюда: " + Path.Combine(r, @"GAMMA Coop\crash_logs"), CMuted);
             if (!File.Exists(Path.Combine(r, "GAMMA Coop.exe")))
                 LW(p, "Логи сохраняются, когда открыт этот хаб или ярлык GAMMA Coop. Запускай игру через ярлык GAMMA Coop — тогда лог сохранится сразу после вылета.", CWarn);
@@ -232,16 +248,26 @@ namespace GammaCoop
             screen = 3;
             if (pendRoot != null) { try { if (!UpdateGuard.Pending(pendRoot)) pendRoot = null; } catch (Exception) { pendRoot = null; } }
             CrashCheck();
+            RefreshHubCache();
         }
 
         // ------------------------------------------------------------ page helpers
         static Page NewPage(string title) { Page p = new Page(); p.Title = title; return p; }
-        static void L(Page p, string text, int c) { p.Lines.Add(text); p.Cols.Add(c); }
-        static void LW(Page p, string text, int c) { foreach (string s in Wrap(text, 88)) L(p, s, c); }
+        static void L(Page p, string text, int c) { p.Lines.Add(text); p.Cols.Add(c); p.WText.Add(text); p.WCols.Add(c); }
+        static void LW(Page p, string text, int c) { p.WText.Add(text); p.WCols.Add(c); foreach (string s in Wrap(text, 88)) { p.Lines.Add(s); p.Cols.Add(c); } }
+
+        // window UI: page data as a dictionary (key, value, key, value, ...)
+        static Dictionary<string, object> Dict(params object[] kv)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            for (int i = 0; i + 1 < kv.Length; i += 2) d[(string)kv[i]] = kv[i + 1];
+            return d;
+        }
 
         void InfoPage(string title, int c, params string[] lines)
         {
             Page p = NewPage(title);
+            p.Kind = c == CBad ? "error" : "info";
             foreach (string s in lines) { if (s.Length == 0) L(p, "", CText); else LW(p, s, c); }
             p.Keys = "[Enter] В меню";
             p.OnEnter = delegate (int i) { HubHome(); };
@@ -251,6 +277,7 @@ namespace GammaCoop
         void ErrorPage(string title, string text)
         {
             Page p = NewPage(title);
+            p.Kind = "error";
             foreach (string raw in text.Replace("\r", "").Split('\n')) { if (raw.Trim().Length > 0) LW(p, raw.Trim(), CBad); }
             L(p, "", CText);
             L(p, "Ничего не изменено.", CText);
@@ -283,6 +310,8 @@ namespace GammaCoop
                 case ConsoleKey.K: StartKeys(); break;
                 case ConsoleKey.V: StartGfx(); break;
                 case ConsoleKey.L: StartCrashes(); break;
+                case ConsoleKey.P: StartPlayProfile(); break;
+                case ConsoleKey.F5: LaunchGame(); break;
                 case ConsoleKey.R: if (pendRoot != null) ShowPending(pendRoot); break;
                 case ConsoleKey.Enter: HubEnter(hubSel); break;
                 case ConsoleKey.Q:
@@ -298,7 +327,7 @@ namespace GammaCoop
             {
                 string pt = PasteText();
                 if (pt.Length == 0) SetMsg("Буфер обмена пуст или недоступен", CWarn, 3);
-                else OpenEdit(p.PathTitle, p.PathHint, pt, p.OnPath);
+                else OpenEdit(p.PathTitle, p.PathHint, pt, p.OnPath, "Путь: ", p.PathBrowse);
                 return;
             }
             if (p.Items != null && p.Items.Count > 0)
@@ -308,18 +337,21 @@ namespace GammaCoop
             }
             if (k.Key == ConsoleKey.Enter) { if (p.OnEnter != null) p.OnEnter(p.Items != null ? p.Sel : -1); return; }
             if (k.Key == ConsoleKey.Escape) { if (p.OnEsc != null) p.OnEsc(); else HubHome(); return; }
-            if (k.Key == ConsoleKey.P && p.OnPath != null) { OpenEdit(p.PathTitle, p.PathHint, "", p.OnPath); return; }
+            if (k.Key == ConsoleKey.P && p.OnPath != null) { OpenEdit(p.PathTitle, p.PathHint, "", p.OnPath, "Путь: ", p.PathBrowse); return; }
             Action a;
             if (p.Hot.TryGetValue(k.Key, out a)) a();
         }
 
-        void OpenEdit(string title, string hint, string text, Func<string, bool> ok) { OpenEdit(title, hint, text, ok, "Путь: "); }
+        void OpenEdit(string title, string hint, string text, Func<string, bool> ok) { OpenEdit(title, hint, text, ok, "Путь: ", ""); }
 
-        void OpenEdit(string title, string hint, string text, Func<string, bool> ok, string label)
+        void OpenEdit(string title, string hint, string text, Func<string, bool> ok, string label) { OpenEdit(title, hint, text, ok, label, ""); }
+
+        // browse: window UI only, which native dialog the "Обзор…" button opens (folder | zip | txt | "" = none)
+        void OpenEdit(string title, string hint, string text, Func<string, bool> ok, string label, string browse)
         {
-            hEditLabel = label;
+            hEditLabel = label; hEditBrowse = browse;
             hEdit = true; hEditTitle = title; hEditHint = hint; hEditOk = ok;
-            ed.Open(text); lastCharT = -1; editScroll = 0;
+            ed.Open(text); lastCharT = -1; editScroll = 0; editSeq++;
         }
 
         void HubEditKey(ConsoleKeyInfo k)
@@ -328,7 +360,7 @@ namespace GammaCoop
             {
                 string pt = PasteText();
                 if (pt.Length == 0) SetMsg("Буфер обмена пуст или недоступен", CWarn, 3);
-                else { ed.Replace(pt); lastCharT = -1; }
+                else { ed.Replace(pt); lastCharT = -1; editSeq++; }
                 return;
             }
             if (k.Key == ConsoleKey.Escape) { hEdit = false; return; }
@@ -365,7 +397,7 @@ namespace GammaCoop
             string keys;
             if (job != null) { DrawJob(t); keys = "[Esc] Отмена"; }
             else if (pg != null) { DrawPage(pg); keys = pg.Keys; }
-            else { DrawMenu(); keys = "[↑↓/Enter] Выбор [1-5] Сразу [H] Починка [G] База [K] Клавиши [V] Графика [L] Вылеты [Esc/Q] Выход"; }
+            else { DrawMenu(); keys = "[1-5] Пункт [H] Чинить [G] База [K] Клавиши [V] Графика [L] Вылеты [P] Профиль [F5] Играть [Q] Выход"; }
             if (hEdit) keys = "[Enter] Дальше   [Ctrl+V] Заменить путь   [Esc] Отмена";
             if (msg != null && now < msgUntil && !hEdit) PutC(34, msg, msgColor);
             else Markup((W - keys.Length) / 2, 34, keys, CMuted);
@@ -508,10 +540,11 @@ namespace GammaCoop
             LW(p, why, CWarn);
             L(p, "", CText);
             LW(p, @"Нужна папка, внутри которой лежат GAMMA и ANOMALY (например D:\GAMES\STALKER_GAMMA).", CText);
-            p.OnPath = RootCheck(next); p.PathTitle = "ПАПКА С ИГРОЙ"; p.PathHint = RootHint;
+            p.OnPath = RootCheck(next); p.PathTitle = "ПАПКА С ИГРОЙ"; p.PathHint = RootHint; p.PathBrowse = "folder";
+            p.Kind = "askRoot";
             p.Keys = "[P] Ввести путь   [Ctrl+V] Вставить путь   [Esc] Назад";
             pg = p;
-            OpenEdit(p.PathTitle, p.PathHint, "", p.OnPath);
+            OpenEdit(p.PathTitle, p.PathHint, "", p.OnPath, "Путь: ", "folder");
         }
 
         void ShowRootList(List<string> roots, Action<string> next)
@@ -521,7 +554,8 @@ namespace GammaCoop
             L(p, "", CText);
             p.Items = roots;
             p.OnEnter = delegate (int i) { Log("Папка с игрой: " + roots[i]); next(roots[i]); };
-            p.OnPath = RootCheck(next); p.PathTitle = "ПАПКА С ИГРОЙ"; p.PathHint = RootHint;
+            p.OnPath = RootCheck(next); p.PathTitle = "ПАПКА С ИГРОЙ"; p.PathHint = RootHint; p.PathBrowse = "folder";
+            p.Kind = "rootList";
             p.Keys = "[↑↓] Выбрать   [Enter] Эта папка   [P] Другой путь   [Esc] Назад";
             pg = p;
         }
@@ -574,6 +608,7 @@ namespace GammaCoop
             string active = simulate ? "GAMMA Coop" : Coop.ActiveProfile(gamma);
             if (profs.Count <= 1) { SaveFromProfile(r, profs.Count == 1 ? profs[0] : active); return; }
             Page p = NewPage("СОХРАНИТЬ СБОРКУ — ИЗ КАКОГО ПРОФИЛЯ");
+            p.Kind = "profilePick";
             LW(p, "Выбери профиль MO2, моды которого получат друзья. Сейчас в MO2 выбран: «" + active + "».", CText);
             L(p, "", CText);
             p.Items = new List<string>();
@@ -637,6 +672,8 @@ namespace GammaCoop
         {
             if (first) Log("Сборка сохранена: " + pk.Path + ", " + pk.Mods.Count + " модов, id " + pk.BuildId);
             Page p = NewPage("СБОРКА ГОТОВА");
+            p.Kind = "saved";
+            p.Data = Dict("path", pk.Path, "profile", profile ?? "", "sizeMb", Mb(pk.Size), "files", files, "id", pk.BuildId, "hasFiles", pk.HasFiles, "mods", pk.Mods.ToArray());
             L(p, "✓ Файл сборки сохранён", COk);
             LW(p, pk.Path, Tone[7]);
             if (!string.IsNullOrEmpty(profile)) L(p, "Из профиля MO2: «" + profile + "»   ([R] — переименовать его, сборка не изменится)", CText);
@@ -788,7 +825,7 @@ namespace GammaCoop
                     ProgressFile pf = Safety.Inspect(r) == FolderState.Ours ? ProgressFile.Load(r) : null;
                     if (pf != null && !pf.Finished)
                     {
-                        InfoPage("НЕЛЬЗЯ ПРИМЕНИТЬ", CWarn, "В этой папке установка GAMMA не закончена.", "", "Сначала закончи её: в меню выбери [1] — установщик продолжит с места.");
+                        InfoPage("НЕЛЬЗЯ ПРИМЕНИТЬ", CWarn, "В этой папке установка G.A.M.M.A. не закончена.", "", "Сначала закончи её: в меню выбери [1] — установщик продолжит с места.");
                         return;
                     }
                 }
@@ -801,8 +838,14 @@ namespace GammaCoop
         {
             string s = p.When + " · с " + (p.Source.Length > 0 ? p.Source : "?") + " · модов " + p.Mods.Count + " · " + p.Where;
             if (curId.Length > 0 && string.Equals(curId, p.BuildId, StringComparison.OrdinalIgnoreCase)) s += " · уже стоит ✓";
-            if (p.AppVersion.Length > 0) s += " · установщик хоста " + p.AppVersion + (p.AppVersion != Coop.CurrentVersion ? " (у тебя " + Coop.CurrentVersion + ")" : "");
+            string an = AppNote(p);
+            if (an.Length > 0) s += " · " + an;
             return s;
+        }
+
+        static string AppNote(PackInfo p)
+        {
+            return p.AppVersion.Length > 0 ? "установщик хоста " + p.AppVersion + (p.AppVersion != Coop.CurrentVersion ? " (у тебя " + Coop.CurrentVersion + ")" : "") : "";
         }
 
         void ChooseBuild(string r, string file)
@@ -829,7 +872,8 @@ namespace GammaCoop
                     return true;
                 };
                 Page p = NewPage("ФАЙЛ СБОРКИ");
-                p.OnPath = byPath; p.PathTitle = "ФАЙЛ СБОРКИ"; p.PathHint = @"Введи путь к файлу сборки, например C:\Users\Имя\Downloads\GAMMA_Coop_build_20261126-1405.zip";
+                p.Kind = "buildList"; p.Data = Dict("builds", new List<object>());
+                p.OnPath = byPath; p.PathTitle = "ФАЙЛ СБОРКИ"; p.PathHint = @"Введи путь к файлу сборки, например C:\Users\Имя\Downloads\GAMMA_Coop_build_20261126-1405.zip"; p.PathBrowse = "zip";
                 if (list.Count == 0)
                 {
                     L(p, "Не нашёл файл сборки (GAMMA_Coop_build_….zip).", CWarn);
@@ -845,7 +889,15 @@ namespace GammaCoop
                 if (!simulate) { InstalledInfo ii = Coop.ReadInstalled(r); if (ii != null) cur = ii.BuildId; }
                 L(p, list.Count == 1 ? "Нашёл сборку:" : "Нашёл сборки, новые сверху:", CText);
                 p.Items = new List<string>();
-                foreach (PackInfo x in list) p.Items.Add(BuildLine(x, cur));
+                List<object> wb = new List<object>();
+                foreach (PackInfo x in list)
+                {
+                    p.Items.Add(BuildLine(x, cur));
+                    wb.Add(Dict("when", x.When, "source", x.Source.Length > 0 ? x.Source : "?", "mods", x.Mods.ToArray(), "where", x.Where,
+                        "installed", cur.Length > 0 && string.Equals(cur, x.BuildId, StringComparison.OrdinalIgnoreCase), "appNote", AppNote(x),
+                        "path", x.Path, "id", x.BuildId, "sizeMb", Mb(x.Size)));
+                }
+                p.Data["builds"] = wb;
                 p.Detail = delegate (int i)
                 {
                     PackInfo x = list[i];
@@ -872,7 +924,7 @@ namespace GammaCoop
                 {
                     SimWork(j, "проверка файла сборки", 1200);
                     plan = SimPlan(pi); d = SimDiff();
-                    hBaseHint = "База GAMMA — беру из твоей установки GAMMA, без интернета: Stalker_GAMMA, gamma_large_files_v2";
+                    hBaseHint = "База G.A.M.M.A. — беру из твоей установки G.A.M.M.A., без интернета: Stalker_GAMMA, gamma_large_files_v2";
                     return new object[] { plan, d };
                 }
                 plan = Coop.Verify(pi.Path, Path.Combine(r, "ANOMALY"), Path.Combine(r, "GAMMA"), Log,
@@ -926,6 +978,99 @@ namespace GammaCoop
             catch (Exception e) { Log("Автозагрузка: лаунчер не запустился: " + e.Message); return false; }
         }
 
+        // [F5]: start the game through GAMMA Coop.exe (the same way as after an automatic load) and leave
+        List<string> simLaunch = new List<string>();   // -Simulate: the exe that would have been started
+        string simPlayChosen;                          // -Simulate: the play profile chosen with [P] (nothing is written)
+
+        void LaunchGame()
+        {
+            if (job != null || eng != null || hEdit) return;
+            if (pg != null && pg.OnKey == KeysKey && kCap != 0) return;   // F5 (quick save) is being bound as a game key, not a launch
+            if (pg != null && pg.OnKey == KeysKey && Keys.ChangedCount(kM) > 0) { if (kMode == 0) PageKey(Key(ConsoleKey.Escape, (char)27)); return; }
+            if (pg != null && pg.OnKey == GfxKey && Graphics.ChangedCount(xM) > 0) { if (xMode == 0) PageKey(Key(ConsoleKey.Escape, (char)27)); return; }
+            string k = KnownRoot();
+            if (k != null) { LaunchFrom(k); return; }
+            PickRoot(null, delegate (string r) { LaunchFrom(r); });
+        }
+
+        void LaunchFrom(string r)
+        {
+            hRoot = r;
+            string exe = Path.Combine(r, "GAMMA Coop.exe");
+            if (simulate) { simLaunch.Add(exe); return; }
+            if (!File.Exists(exe)) { SetMsg("Нет GAMMA Coop.exe в папке игры — сначала установи игру ([1]) или почини кооп ([4])", CWarn, 6); return; }
+            if (!StartLauncherAndQuit(r)) SetMsg("Не получилось запустить GAMMA Coop.exe — подробности в логе", CWarn, 6);
+        }
+
+        // ------------------------------------------------------------ [P] the profile the game opens with
+        // same rule as Launcher.PlayProfile: play_profile.txt, else "GAMMA Coop" if it exists, else the profile MO2 has selected
+        string PlayProfileOf(string r, List<string> profs, string mo2)
+        {
+            string name = null;
+            if (simulate) name = simPlayChosen;
+            else
+            {
+                try { string f = Coop.PlayProfileFile(r); if (File.Exists(f)) name = File.ReadAllText(f).Trim(); }
+                catch (Exception) { }
+            }
+            if (string.IsNullOrEmpty(name)) name = Coop.CoopProfile;
+            foreach (string n in profs) if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return n;
+            return mo2;
+        }
+
+        const string PlayProfileNote = "Сборки от хоста ставятся в профиль «GAMMA Coop». Если выберешь другой профиль, перед игрой может появиться предупреждение, что игра отличается от сборки хоста.";
+
+        void StartPlayProfile()
+        {
+            PickRoot(null, delegate (string r)
+            {
+                hRoot = r;
+                string gamma = Path.Combine(r, "GAMMA");
+                if (simulate && simProfiles == null) simProfiles = new List<string>(new string[] { "G.A.M.M.A", "GAMMA Coop", "GAMMA COOP STABLE" });
+                List<string> profs = simulate ? new List<string>(simProfiles) : Coop.Profiles(gamma);
+                if (profs.Count == 0) { InfoPage("ПРОФИЛЬ ДЛЯ ИГРЫ", CWarn, "Не нашёл профилей Mod Organizer (GAMMA\\profiles) — сначала установи игру ([1])."); return; }
+                string mo2 = simulate ? "G.A.M.M.A" : Coop.ActiveProfile(gamma);
+                string play = PlayProfileOf(r, profs, mo2);
+                Page p = NewPage("ПРОФИЛЬ ДЛЯ ИГРЫ");
+                p.Kind = "playProfile";
+                List<object> wprof = new List<object>();
+                foreach (string n in profs)
+                    wprof.Add(Dict("name", n, "play", string.Equals(n, play, StringComparison.OrdinalIgnoreCase), "mo2", string.Equals(n, mo2, StringComparison.OrdinalIgnoreCase),
+                        "coop", string.Equals(n, Coop.CoopProfile, StringComparison.OrdinalIgnoreCase)));
+                p.Data = Dict("profiles", wprof, "note", PlayProfileNote);
+                LW(p, "Выбери профиль MO2, с которым игру открывают кнопка «Запустить G.A.M.M.A.» и ярлык «GAMMA Coop».", CText);
+                L(p, "", CText);
+                p.Items = new List<string>();
+                foreach (string n in profs)
+                    p.Items.Add(n + (string.Equals(n, play, StringComparison.OrdinalIgnoreCase) ? "   ← сейчас для игры" : "")
+                        + (string.Equals(n, mo2, StringComparison.OrdinalIgnoreCase) ? "   · выбран в MO2" : "")
+                        + (string.Equals(n, Coop.CoopProfile, StringComparison.OrdinalIgnoreCase) ? "   · кооп-профиль — сюда ставится сборка" : ""));
+                int pi = profs.FindIndex(delegate (string n) { return string.Equals(n, play, StringComparison.OrdinalIgnoreCase); });
+                p.Sel = pi >= 0 ? pi : 0;
+                p.Detail = delegate (int i) { return Wrap(PlayProfileNote, 86); };
+                p.OnEnter = delegate (int i)
+                {
+                    if (i < 0 || i >= profs.Count) return;
+                    if (simulate) simPlayChosen = profs[i];
+                    else
+                    {
+                        try
+                        {
+                            string f = Coop.PlayProfileFile(r);
+                            Directory.CreateDirectory(Path.GetDirectoryName(f));
+                            File.WriteAllText(f, profs[i], new UTF8Encoding(false));
+                        }
+                        catch (Exception e) { SetMsg("Не записал профиль: " + e.Message, CWarn, 6); return; }
+                    }
+                    Log("Профиль для игры: " + profs[i]);
+                    HubHome();
+                    SetMsg("Профиль для игры: «" + profs[i] + "»", COk, 5);
+                };
+                p.Keys = "[Esc] Назад   [Enter] Играть в этом профиле";
+                pg = p;
+            });
+        }
+
         static string ModsLine(string label, List<string> l)
         {
             return l.Count == 0 ? label + ": —" : label + " (" + l.Count + "): " + string.Join(", ", l.ToArray());
@@ -935,6 +1080,15 @@ namespace GammaCoop
         {
             hPack = pi; hPlan = plan;
             Page p = NewPage("ЧТО ИЗМЕНИТСЯ");
+            p.Kind = d.Same ? "same" : "diff";
+            bool canUpdate = simulate ? !simNoList : File.Exists(Engine.InstalledListJson(r));
+            int cfgN = 0;
+            foreach (string cp0 in plan.Paths) if (cp0.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) cfgN++;
+            p.Data = Dict("from", Dict("when", pi.When, "source", pi.Source.Length > 0 ? pi.Source : "?", "id", pi.BuildId),
+                "add", d.Add.ToArray(), "update", d.Update.ToArray(), "remove", d.Remove.ToArray(), "keep", d.Keep.ToArray(),
+                "bin", d.BinChanged, "gd", d.GdChanged, "cfgCount", cfgN,
+                "gamma", Dict("same", d.GammaDiff.Count == 0, "diff", d.GammaDiff.ToArray(), "hint", hBaseHint, "canUpdate", canUpdate),
+                "coopProfile", hCoopProfile, "keys", Dict("has", pi.HasKeybinds, "take", hTakeKeys));
             L(p, "Сборка от " + pi.When + ", с компьютера " + (pi.Source.Length > 0 ? pi.Source : "?") + (pi.BuildId.Length > 0 ? ", id " + pi.BuildId : ""), CText);
             p.OnEsc = delegate () { if (hPreset) HubHome(); else ChooseBuild(r, null); };
             if (d.Same)
@@ -945,19 +1099,19 @@ namespace GammaCoop
                 p.Keys = "[Esc] Назад";
                 if (d.GammaDiff.Count > 0)
                 {
-                    L(p, "Но база GAMMA другая, чем у отправителя (" + string.Join(", ", d.GammaDiff.ToArray()) + ")", CWarn);
+                    L(p, "Но база G.A.M.M.A. другая, чем у отправителя (" + string.Join(", ", d.GammaDiff.ToArray()) + ")", CWarn);
                     if (hBaseHint.Length > 0) LW(p, hBaseHint, hBaseHint.Contains("GitHub") ? CWarn : CMuted);
                     bool canUpd0 = simulate ? !simNoList : File.Exists(Engine.InstalledListJson(r));
                     if (canUpd0)
                     {
                         LW(p, "[U] обновит только отличающееся: репозитории с другой версией и моды, чей архив не совпадает со списком отправителя. Anomaly не качается.", CWarn);
-                        p.Keys = "[U] Обновить GAMMA до его версии   [Esc] Назад";
+                        p.Keys = "[U] Обновить G.A.M.M.A. до его версии   [Esc] Назад";
                         p.Hot[ConsoleKey.U] = delegate () { ApplyGate(true); };
                     }
                     else
                     {
-                        LW(p, "У тебя нет списка установленных модов (GAMMA ставилась лаунчером), поэтому по частям не обновить. [U] — полная синхронизация базы GAMMA (~32 ГБ, с подтверждением).", CWarn);
-                        p.Keys = "[U] Полная синхронизация базы GAMMA   [Esc] Назад";
+                        LW(p, "У тебя нет списка установленных модов (G.A.M.M.A. ставилась лаунчером), поэтому по частям не обновить. [U] — полная синхронизация базы G.A.M.M.A. (~32 ГБ, с подтверждением).", CWarn);
+                        p.Keys = "[U] Полная синхронизация базы G.A.M.M.A.   [Esc] Назад";
                         p.Hot[ConsoleKey.U] = delegate () { ConfirmFullSync(r, pi, plan, d); };
                     }
                 }
@@ -973,21 +1127,21 @@ namespace GammaCoop
             foreach (string cp in plan.Paths) if (cp.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) cfgCount++;
             if (cfgCount > 0) L(p, "Настройки модов хоста: " + cfgCount + " файлов (заменятся только отличающиеся)", CText);
             string keys = "[Enter] Применить   [Esc] Назад";
-            if (d.GammaDiff.Count == 0) L(p, "База GAMMA: такая же, как у отправителя ✓", COk);
+            if (d.GammaDiff.Count == 0) L(p, "База G.A.M.M.A.: такая же, как у отправителя ✓", COk);
             else
             {
-                L(p, "У отправителя другая версия GAMMA (" + string.Join(", ", d.GammaDiff.ToArray()) + ")", CWarn);
+                L(p, "У отправителя другая версия G.A.M.M.A. (" + string.Join(", ", d.GammaDiff.ToArray()) + ")", CWarn);
                 if (hBaseHint.Length > 0) LW(p, hBaseHint, hBaseHint.Contains("GitHub") ? CWarn : CMuted);
                 bool canUpd = simulate ? !simNoList : File.Exists(Engine.InstalledListJson(r));
                 if (canUpd)
                 {
                     LW(p, "[U] обновит только отличающееся: репозитории с другой версией и моды, чей архив не совпадает со списком отправителя. Anomaly и такие же моды не качаются. Потом применится сборка. Без [U] применю как есть — часть модов может не заработать.", CWarn);
-                    keys = "[Enter] Применить как есть   [U] Обновить GAMMA до его версии   [Esc] Назад";
+                    keys = "[Enter] Применить как есть   [U] Обновить G.A.M.M.A. до его версии   [Esc] Назад";
                     p.Hot[ConsoleKey.U] = delegate () { ApplyGate(true); };
                 }
                 else
                 {
-                    LW(p, "У тебя нет списка установленных модов (GAMMA ставилась лаунчером), поэтому по частям не обновить. [U] — полная синхронизация базы GAMMA (~32 ГБ, с подтверждением). Без [U] применю только сборку — часть модов может не заработать.", CWarn);
+                    LW(p, "У тебя нет списка установленных модов (G.A.M.M.A. ставилась лаунчером), поэтому по частям не обновить. [U] — полная синхронизация базы G.A.M.M.A. (~32 ГБ, с подтверждением). Без [U] применю только сборку — часть модов может не заработать.", CWarn);
                     keys = "[Enter] Применить как есть   [U] Полная синхронизация базы   [Esc] Назад";
                     p.Hot[ConsoleKey.U] = delegate () { ConfirmFullSync(r, pi, plan, d); };
                 }
@@ -1015,10 +1169,11 @@ namespace GammaCoop
         // UpdateGuard cannot back that up (tens of GB), so say so; an interrupted run is resumed by the CLI (--resume).
         void ConfirmFullSync(string r, PackInfo pi, PackPlan plan, PackDiff d)
         {
-            Page p = NewPage("ПОЛНАЯ СИНХРОНИЗАЦИЯ БАЗЫ GAMMA");
-            LW(p, "Полная синхронизация базы GAMMA: ~32 ГБ загрузки, нужно 40+ ГБ свободного места, займёт ~1 час; не прерывай.", CWarn);
+            Page p = NewPage("ПОЛНАЯ СИНХРОНИЗАЦИЯ БАЗЫ G.A.M.M.A.");
+            p.Kind = "fullSync";
+            LW(p, "Полная синхронизация базы G.A.M.M.A.: ~32 ГБ загрузки, нужно 40+ ГБ свободного места, займёт ~1 час; не прерывай.", CWarn);
             L(p, "", CText);
-            LW(p, "Это полная установка поверх твоей GAMMA до версии отправителя. Откатить её нельзя (слишком много файлов) — но если прервётся, установщик продолжит с места. После неё [U] станет быстрым и с защитой от обрыва.", CText);
+            LW(p, "Это полная установка поверх твоей G.A.M.M.A. до версии отправителя. Откатить её нельзя (слишком много файлов) — но если прервётся, установщик продолжит с места. После неё [U] станет быстрым и с защитой от обрыва.", CText);
             p.Keys = "[Enter] Начать   [Esc] Назад";
             p.OnEnter = delegate (int i)
             {
@@ -1046,6 +1201,7 @@ namespace GammaCoop
             if (simulate || !Finder.GameRunning()) { go(); return; }
             Log("Жду, пока закроют игру и MO2");
             Page p = NewPage("ЗАКРОЙ ИГРУ");
+            p.Kind = "closeGame";
             L(p, "Сейчас запущены игра или Mod Organizer 2.", CWarn);
             L(p, "", CText);
             L(p, "Закрой игру и MO2 — я проверяю каждые 2 секунды и продолжу сам.", CText);
@@ -1137,6 +1293,7 @@ namespace GammaCoop
                 }
                 PackInfo pk = list[0];
                 Page p = NewPage("ПОЧИНИТЬ КООП");
+                p.Kind = "repairConfirm";
                 L(p, "Переставлю моды кооп из самой новой сборки:", CText);
                 L(p, BuildLine(pk, ""), Tone[7]);
                 LW(p, pk.Path, CMuted);
@@ -1206,6 +1363,7 @@ namespace GammaCoop
         {
             Log("Проверка целостности: " + res.Line() + "; плохих модов " + res.Bad.Count);
             Page p = NewPage("ЦЕЛОСТНОСТЬ МОДОВ");
+            p.Kind = "integrity";
             string how = res.Mode == "manifest"
                 ? "сверка со списком файлов хоста (сборка " + (res.BuildId.Length > 0 ? res.BuildId : "?") + ")"
                 : "только проверка этого компьютера — в сохранённой сборке нет списка файлов (пусть хост сохранит сборку заново: [3])";
@@ -1232,6 +1390,11 @@ namespace GammaCoop
                 }
                 if (res.Bad.Count > 3) L(p, "…и ещё " + (res.Bad.Count - 3) + " (полный список в отчёте)", CDim);
             }
+            List<object> wbad = new List<object>();
+            foreach (ModProblem bm in res.Bad) wbad.Add(Dict("name", bm.Name, "what", bm.What(), "example", bm.Examples.Count > 0 ? bm.Examples[0] : ""));
+            p.Data = Dict("ok", res.Ok, "stats", stats, "how", how, "bad", wbad,
+                "askHost", res.Ok ? "" : "Попроси хоста: Сохранить моды для починки → " + string.Join(", ", res.BadNames().ToArray()),
+                "copyPath", res.CopyPath, "reportPath", res.ReportPath);
             p.Keys = res.ReportPath.Length > 0 ? "[Enter] В меню   [O] Показать отчёт" : "[Enter] В меню";
             p.OnEnter = delegate (int i) { HubHome(); };
             string rp = res.CopyPath.Length > 0 ? res.CopyPath : res.ReportPath;
@@ -1254,6 +1417,7 @@ namespace GammaCoop
                 {
                     List<string[]> list = j.Res as List<string[]> ?? new List<string[]>();
                     Page p = NewPage("СОХРАНИТЬ МОДЫ ДЛЯ ПОЧИНКИ");
+                    p.Kind = "repairHelper";
                     p.OnPath = delegate (string path)
                     {
                         List<string> m = null;
@@ -1262,7 +1426,7 @@ namespace GammaCoop
                         ConfirmRepairBuild(r, m);
                         return true;
                     };
-                    p.PathTitle = "ОТЧЁТ ДРУГА"; p.PathHint = @"Введи путь к файлу отчёта, например C:\Users\Имя\Downloads\GAMMA_Coop_report_20261126-1500.txt";
+                    p.PathTitle = "ОТЧЁТ ДРУГА"; p.PathHint = @"Введи путь к файлу отчёта, например C:\Users\Имя\Downloads\GAMMA_Coop_report_20261126-1500.txt"; p.PathBrowse = "txt";
                     p.Hot[ConsoleKey.M] = delegate ()
                     {
                         Func<string, bool> okMods = delegate (string txt)
@@ -1317,6 +1481,7 @@ namespace GammaCoop
         void ConfirmRepairBuild(string r, List<string> mods)
         {
             Page p = NewPage("СОХРАНИТЬ МОДЫ ДЛЯ ПОЧИНКИ");
+            p.Kind = "repairBuildConfirm";
             L(p, "Соберу файл починки из твоей игры (только чтение) — моды (" + mods.Count + "):", CText);
             LW(p, string.Join(", ", mods.ToArray()), Tone[7]);
             L(p, "", CText);
@@ -1336,6 +1501,7 @@ namespace GammaCoop
                     object[] o = (object[])j.Res;
                     Log("Файл починки: " + o[0] + ", модов " + o[1]);
                     Page d = NewPage("ФАЙЛ ПОЧИНКИ ГОТОВ");
+                    d.Kind = "repairDone";
                     L(d, "✓ Файл починки сохранён", COk);
                     LW(d, (string)o[0], Tone[7]);
                     L(d, "Модов в нём: " + o[1], CMuted);
@@ -1360,18 +1526,19 @@ namespace GammaCoop
                 List<string[]> plan;
                 if (simulate) plan = new List<string[]>(new string[][] { new string[] { "Stalker_GAMMA", new string('a', 40), "sim" }, new string[] { "gamma_large_files_v2", new string('b', 40), "sim" } });
                 else plan = Coop.BasePlan(r);
-                Page p = NewPage("ФАЙЛ БАЗЫ GAMMA ДЛЯ ДРУГА");
-                L(p, "Соберу файл с базой GAMMA из твоей игры (файлы игры только читаются):", CText);
+                Page p = NewPage("ФАЙЛ БАЗЫ G.A.M.M.A. ДЛЯ ДРУГА");
+                p.Kind = "basePlan";
+                L(p, "Соберу файл с базой G.A.M.M.A. из твоей игры (файлы игры только читаются):", CText);
                 bool any = false;
                 foreach (string[] x in plan)
                 {
                     if (x[2].Length > 0) { any = true; L(p, "  " + x[0] + " — версия " + x[1].Substring(0, 7), COk); }
-                    else L(p, "  " + x[0] + " — " + (x[1].Length == 0 ? "версия не определена" : "версии " + x[1].Substring(0, 7) + " нет в твоих папках GAMMA") + ", пропущу", CWarn);
+                    else L(p, "  " + x[0] + " — " + (x[1].Length == 0 ? "версия не определена" : "версии " + x[1].Substring(0, 7) + " нет в твоих папках G.A.M.M.A.") + ", пропущу", CWarn);
                 }
                 L(p, "", CText);
                 if (!any)
                 {
-                    LW(p, "Класть нечего: базу GAMMA не нашёл ни в GAMMA\\downloads, ни в папке лаунчера (.Grok's Modpack Installer).", CBad);
+                    LW(p, "Класть нечего: базу G.A.M.M.A. не нашёл ни в GAMMA\\downloads, ни в папке лаунчера (.Grok's Modpack Installer).", CBad);
                     p.Keys = "[Esc] Назад";
                     pg = p;
                     return;
@@ -1381,9 +1548,9 @@ namespace GammaCoop
                 p.OnEnter = delegate (int i)
                 {
                     string outDir = hBaseOut ?? Finder.DownloadsDir();
-                    RunJob("Собираю файл базы GAMMA (файлы игры только читаются, это надолго)…", delegate (Job j)
+                    RunJob("Собираю файл базы G.A.M.M.A. (файлы игры только читаются, это надолго)…", delegate (Job j)
                     {
-                        if (simulate) { SimWork(j, "пакую базу GAMMA: 3.1 из 5.7 ГБ", 800); return new string[] { Path.Combine(outDir, "GAMMA_Coop_base_bbbbbbb.zip"), "6120000000", "" }; }
+                        if (simulate) { SimWork(j, "пакую базу G.A.M.M.A.: 3.1 из 5.7 ГБ", 800); return new string[] { Path.Combine(outDir, "GAMMA_Coop_base_bbbbbbb.zip"), "6120000000", "" }; }
                         return Coop.BuildBase(r, outDir, Log, delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; });
                     }, delegate (Job j)
                     {
@@ -1392,6 +1559,7 @@ namespace GammaCoop
                         if (o == null) { HubHome(); return; }
                         Log("Файл базы: " + o[0] + ", " + o[1] + " байт" + (o[2].Length > 0 ? "; " + o[2] : ""));
                         Page d = NewPage("ФАЙЛ БАЗЫ ГОТОВ");
+                        d.Kind = "baseDone";
                         L(d, "✓ Файл базы сохранён", COk);
                         LW(d, o[0], Tone[7]);
                         L(d, "Размер: " + (long.Parse(o[1]) / 1073741824.0).ToString("F1", CultureInfo.InvariantCulture) + " ГБ", CMuted);
@@ -1481,6 +1649,7 @@ namespace GammaCoop
             if (m.HasHost) m.HostFrom = from;
             kOnlyConf = false; kShowAll = false; kMode = 0; kCap = 0; kIgnore = 0; kNote = ""; kSel = 0; kScroll = 0;
             Page p = NewPage("КЛАВИШИ");
+            p.Kind = "keys";
             p.OnKey = KeysKey; p.Draw = DrawKeys; p.Tick = KeysTick;
             p.Keys = m.HasHost
                 ? "[Enter] Сменить [Del] Снять [T] Как у хоста [A] Все [C] Конфликты [V] MCM [S] Сохранить [Esc] Назад"
@@ -1675,6 +1844,7 @@ namespace GammaCoop
             }
             Log("Клавиши сохранены: " + done.Count + " изменений, копия " + backup);
             Page p = NewPage("КЛАВИШИ СОХРАНЕНЫ");
+            p.Kind = "info";
             L(p, "✓ Сохранено изменений: " + done.Count, COk);
             for (int i = 0; i < done.Count && i < 5; i++) L(p, "  " + done[i], CText);
             if (done.Count > 5) L(p, "  …и ещё " + (done.Count - 5), CMuted);
@@ -1687,6 +1857,16 @@ namespace GammaCoop
             string bk = backup;
             p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(bk); };
             pg = p;
+        }
+
+        // the summary line under the key list (also in the window: conflicts counter)
+        string KeysFooter(out int tone)
+        {
+            string f = kOnlyConf ? "Показаны только конфликты  [C] — показать все" : "Конфликтов: " + kM.Conflicts + " (точно) + " + kM.Possible + " (возможно)  [C] — показать только их";
+            int changed = Keys.ChangedCount(kM);
+            if (changed > 0) f += "  ·  не сохранено: " + changed;
+            tone = kM.Conflicts > 0 ? CBad : (kM.Possible > 0 ? CWarn : COk);
+            return f;
         }
 
         void DrawKeys(Page p)
@@ -1720,16 +1900,15 @@ namespace GammaCoop
                 string d = s.Note.Length > 0 ? s.Note : (s.Mcm ? "MCM: " + s.Id : "Действие: " + s.Id + " · Shift+Enter или [2] — вторая клавиша");
                 Put(5, 30, Trunc(d, 90), s.Flag == '!' ? CBad : (s.Flag == '?' ? CWarn : CMuted));
             }
-            int changed = Keys.ChangedCount(kM);
             if (kCap == 1) Put(5, 31, "Отпусти все клавиши…", CWarn);
             else if (kCap != 0) Put(5, 31, "Нажми новую клавишу (мышь тоже можно). Esc — отмена, Del — снять клавишу", CWarn);
             else if (kMode == 1) Put(5, 31, "Сохранить? [S] да  [N] нет  Esc — остаться", CWarn);
             else if (kMode == 2) Put(5, 31, "Взять клавиши хоста для " + kAllCount + " строк? [Enter] да  [Esc] нет", CWarn);
             else
             {
-                string f = kOnlyConf ? "Показаны только конфликты  [C] — показать все" : "Конфликтов: " + kM.Conflicts + " (точно) + " + kM.Possible + " (возможно)  [C] — показать только их";
-                if (changed > 0) f += "  ·  не сохранено: " + changed;
-                Put(5, 31, Trunc(f, 90), kM.Conflicts > 0 ? CBad : (kM.Possible > 0 ? CWarn : COk));
+                int fc;
+                string f = KeysFooter(out fc);
+                Put(5, 31, Trunc(f, 90), fc);
             }
             if (kCap != 0 && s != null && s.Mcm && s.ModCode != 0) Put(5, 32, "Модификатор: " + Keys.ModName(s.ModCode) + " — меняется в MCM", CWarn);
             else if (kNote.Length > 0) Put(5, 32, Trunc(kNote, 90), CWarn);
@@ -1767,6 +1946,7 @@ namespace GammaCoop
         {
             xM = m; xMode = 0; xNote = ""; xSel = 0; xScroll = 0;
             Page p = NewPage("ГРАФИКА");
+            p.Kind = "gfx";
             p.OnKey = GfxKey; p.Draw = DrawGfx;
             pg = p;
         }
@@ -1863,6 +2043,7 @@ namespace GammaCoop
             }
             Log("Графика сохранена: " + done.Count + " изменений, копия " + backup);
             Page p = NewPage("ГРАФИКА СОХРАНЕНА");
+            p.Kind = "info";
             L(p, "✓ Сохранено изменений: " + done.Count, COk);
             for (int i = 0; i < done.Count && i < 3; i++) L(p, "  " + done[i], CText);
             if (done.Count > 3) L(p, "  …и ещё " + (done.Count - 3), CMuted);
@@ -1905,16 +2086,28 @@ namespace GammaCoop
             }
             if (xScroll > 0) Put(93, 26, "▲", CMuted);
             if (xScroll + win < n) Put(93, 26 + win - 1, "▼", CMuted);
-            GfxRow s = m.Rows[xSel];
+            Put(5, 31, Trunc(GfxDetail(), 90), CMuted);
+            string gn = GfxNote();
+            if (xMode == 1) Put(5, 32, "Есть несохранённые изменения: S — сохранить, Esc — выйти без сохранения", CWarn);
+            else if (gn.Length > 0) Put(5, 32, Trunc(gn, 90), CWarn);
+            else Put(5, 32, "Пока не нажмёшь [S], в файлы игры ничего не пишется", CDim);
+        }
+
+        // the line about the selected setting (also in the window)
+        string GfxDetail()
+        {
+            GfxRow s = xM.Rows[xSel];
             string d = s.Cmd + (s.Preset ? "" : " · личная настройка, пресеты её не меняют");
             if (s.Cmd == "r__detail_density") d += " · в файле: меньше число — больше травы";
             if (!s.Changed && s.InAxr && !Graphics.SameVal(s, Graphics.AxrAsUser(s), s.Cur)) d += " · в меню игры сейчас: " + s.Label(Graphics.AxrAsUser(s));
-            Put(5, 31, Trunc(d, 90), CMuted);
-            string nn = Graphics.NonNativeNote(m);
-            if (xMode == 1) Put(5, 32, "Есть несохранённые изменения: S — сохранить, Esc — выйти без сохранения", CWarn);
-            else if (xNote.Length > 0) Put(5, 32, Trunc(xNote, 90), CWarn);
-            else if (nn.Length > 0) Put(5, 32, Trunc(nn, 90), CWarn);
-            else Put(5, 32, "Пока не нажмёшь [S], в файлы игры ничего не пишется", CDim);
+            return d;
+        }
+
+        // the warning line: what the last key did, else the "not native" note; "" = none
+        string GfxNote()
+        {
+            if (xNote.Length > 0) return xNote;
+            return Graphics.NonNativeNote(xM);
         }
 
         // ------------------------------------------------------------ repair file from the host ([2] / [4])
@@ -1944,6 +2137,7 @@ namespace GammaCoop
                 if (l == null || l.Count == 0) { cont(); return; }
                 RepairInfo ri = l[0];
                 Page p = NewPage("ФАЙЛ ПОЧИНКИ ОТ ХОСТА");
+                p.Kind = "repairOffer";
                 L(p, "Нашёл файл починки: " + ri.When + " · с " + (ri.Source.Length > 0 ? ri.Source : "?") + " · " + ri.Where + " · " + Mb(ri.Size) + " МБ", CText);
                 LW(p, ri.Path, CMuted);
                 LW(p, "Моды (" + ri.Mods.Count + "): " + string.Join(", ", ri.Mods.ToArray()), Tone[7]);
@@ -1998,7 +2192,8 @@ namespace GammaCoop
             UpdateJournal j = UpdateGuard.Load(r);
             if (j == null || j.State != "running") { pendRoot = null; HubHome(); return; }
             Page p = NewPage("ОБНОВЛЕНИЕ НЕ ЗАКОНЧЕНО");
-            LW(p, "Прошлое обновление GAMMA оборвалось (" + j.Started.Replace('T', ' ') + "): часть модов может остаться наполовину заменённой — игра тогда вылетает с ошибкой вроде «Can't find include file».", CWarn);
+            p.Kind = "pending";
+            LW(p, "Прошлое обновление G.A.M.M.A. оборвалось (" + j.Started.Replace('T', ' ') + "): часть модов может остаться наполовину заменённой — игра тогда вылетает с ошибкой вроде «Can't find include file».", CWarn);
             L(p, "", CText);
             if (j.Copied) LW(p, "Старые моды лежат в резерве (" + j.Backup + ") — верну их как были. Это безопасно.", CText);
             else LW(p, "Копия старых модов не успела записаться, а значит игра ещё не менялась — просто уберу недоделанную копию.", CText);
@@ -2033,7 +2228,7 @@ namespace GammaCoop
                         return;
                     }
                     pendRoot = null;
-                    InfoPage("ГОТОВО", COk, "Моды возвращены как были.", "", "Игру можно запускать. Обновить GAMMA до версии друга можно снова: [2] Загрузить сборку → [U].");
+                    InfoPage("ГОТОВО", COk, "Моды возвращены как были.", "", "Игру можно запускать. Обновить G.A.M.M.A. до версии друга можно снова: [2] Загрузить сборку → [U].");
                 });
             });
         }
@@ -2114,7 +2309,7 @@ namespace GammaCoop
             Action u0 = pg != null && pg.Hot.ContainsKey(ConsoleKey.U) ? pg.Hot[ConsoleKey.U] : null;
             if (u0 != null) u0();
             em("hub: [2] full sync confirm");
-            string noU = (u0 != null && pg != null && pg.Title == "ПОЛНАЯ СИНХРОНИЗАЦИЯ БАЗЫ GAMMA").ToString();
+            string noU = (u0 != null && pg != null && pg.Title == "ПОЛНАЯ СИНХРОНИЗАЦИЯ БАЗЫ G.A.M.M.A.").ToString();
             simNoList = false;
             simSame = false;
             HubKey(esc); HubKey(esc);
@@ -2265,6 +2460,26 @@ namespace GammaCoop
             finally { simCrashRoot = null; crashChecked.Clear(); Coop.SimFwCommands.Clear(); try { Directory.Delete(fwTmp, true); } catch (Exception) { } }
             screen = 3; pg = null; msg = null;
 
+            // [P] the play profile (picked, nothing written) and [F5] launch (recorded, no process started)
+            simProfiles = null; simPlayChosen = null; simLaunch.Clear();
+            string playOk, launchOk;
+            try
+            {
+                HubKey(Key(ConsoleKey.P, 'p')); em("hub: [P] play profile page");
+                bool p1 = pg != null && pg.Title == "ПРОФИЛЬ ДЛЯ ИГРЫ" && pg.Items != null && pg.Items.Count == 3 && pg.Sel == 1 && pg.Items[1].Contains("сейчас для игры") && pg.Keys.Contains("[Enter]");
+                HubKey(Key(ConsoleKey.DownArrow, '\0')); HubKey(enter); em("hub: [P] play profile chosen");
+                bool p2 = pg == null && simPlayChosen == "GAMMA COOP STABLE" && msg != null && msg.Contains("Профиль для игры: «GAMMA COOP STABLE»") && !File.Exists(Coop.PlayProfileFile(SimRoot));
+                HubKey(Key(ConsoleKey.P, 'p'));
+                bool p3 = pg != null && pg.Sel == 2 && pg.Items[2].Contains("сейчас для игры");
+                HubKey(esc); em("hub: [P] play profile page closed");
+                playOk = (p1 && p2 && p3 && pg == null).ToString();
+                HubKey(Key(ConsoleKey.F5, '\0')); em("hub: [F5] launch");
+                launchOk = (simLaunch.Count == 1 && simLaunch[0].EndsWith("GAMMA Coop.exe") && pg == null && !quit).ToString();
+            }
+            catch (Exception ex) { playOk = "ошибка " + ex.Message; launchOk = "ошибка"; }
+            simProfiles = null; simPlayChosen = null; msg = null;
+            screen = 3; pg = null;
+
             // [4] with a repair file from the host lying in Downloads
             simRepairFile = true;
             HubEnter(3); em("hub: [4] repair file from the host offered");
@@ -2280,7 +2495,7 @@ namespace GammaCoop
             }
             simRepairFile = false;
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubPlay\":\"" + playOk + "\",\"hubLaunch\":\"" + launchOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
         }
     }
 }

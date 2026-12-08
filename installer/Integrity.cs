@@ -482,7 +482,7 @@ namespace GammaCoop
         public static string ReportText(string root, IntegrityResult r)
         {
             StringBuilder b = new StringBuilder();
-            b.Append("GAMMA Coop — проверка целостности\r\n");
+            b.Append("G.A.M.M.A. Coop — проверка целостности\r\n");
             b.Append("Дата: ").Append(DateTime.Now.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)).Append("\r\n");
             b.Append("Компьютер: ").Append(Environment.MachineName).Append("\r\n");
             b.Append("Папка игры: ").Append(root).Append("\r\n");
