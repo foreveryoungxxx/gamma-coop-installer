@@ -24,6 +24,7 @@ namespace GammaCoop
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
 
         // true = the window ran (code = exit code); false = it could not start, why says what (the caller falls back to the console UI)
         bool RunWindow(out int code, out string why)
@@ -40,7 +41,7 @@ namespace GammaCoop
                 IntPtr other = FindWindow(null, WinTitle);
                 if (other != IntPtr.Zero)
                 {
-                    if (IsIconic(other)) ShowWindow(other, 9);
+                    ShowWindow(other, IsIconic(other) ? 9 : 5);   // restore / show (also a window that came up hidden)
                     SetForegroundWindow(other);
                 }
                 else SWF.MessageBox.Show("Установщик уже запущен в другом окне", "G.A.M.M.A. Coop", SWF.MessageBoxButtons.OK, SWF.MessageBoxIcon.Information);
@@ -71,7 +72,7 @@ namespace GammaCoop
         class WinState
         {
             public WebView2 View;
-            public bool Ready, Busy, Closing, Dev;
+            public bool Ready, Busy, Closing, Dev, Shown;
             public string LastJson;
             public double LastPost, LastPump;
             public readonly List<Dictionary<string, object>> Actions = new List<Dictionary<string, object>>();
@@ -169,6 +170,13 @@ namespace GammaCoop
                 tm.Interval = 40;
                 tm.Tick += delegate
                 {
+                    // the .bat starts PowerShell hidden and Windows applies that "hidden" to the first window of the process: show it again
+                    if (!st.Shown && f.IsHandleCreated && f.Visible)
+                    {
+                        st.Shown = true;
+                        if (!IsWindowVisible(f.Handle)) { ShowWindow(f.Handle, 1); Log("Окно было скрыто при запуске — показано"); }
+                        SetForegroundWindow(f.Handle);
+                    }
                     if (st.Busy) return;   // a native dialog runs its own message loop inside an action
                     st.Busy = true;
                     try { WindowTick(st, f, smokeDir); }
