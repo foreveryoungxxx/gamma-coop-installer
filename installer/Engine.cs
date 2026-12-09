@@ -143,7 +143,9 @@ namespace GammaCoop
         bool workerRunning, restartPending;
         bool resSeen, resOk;
         string resCmd, resErr, lastErr;
-        int chkTotal, chkBad;
+        int chkTotal, chkBad, chkOwned;
+        HashSet<string> ownAnom;       // anomaly files (relative, lower case, "/") the installed build replaced on purpose; null = none known
+        bool ownLoaded;
 
         // virtual clock (simulation) or real clock
         static readonly Stopwatch clk = Stopwatch.StartNew();
@@ -269,10 +271,13 @@ namespace GammaCoop
                 // xrRazom replaces the game's exes with its own: those differ from stock on purpose
                 string fn = Path.GetFileName(S(d, "file").Replace('/', '\\'));
                 bool coopFile = Array.IndexOf(Coop.BinFiles, fn) >= 0;
+                bool notOk = !coopFile && !string.Equals(st, "Ok", StringComparison.OrdinalIgnoreCase);
+                bool byBuild = notOk && IsBuildOwned(S(d, "file"));   // a loaded build replaced this file on purpose
                 lock (L)
                 {
                     chkTotal++;
-                    if (!coopFile && !string.Equals(st, "Ok", StringComparison.OrdinalIgnoreCase)) chkBad++;
+                    if (byBuild) chkOwned++;
+                    else if (notOk) chkBad++;
                 }
             }
             else if (type == "sim")
@@ -917,9 +922,50 @@ namespace GammaCoop
             CheckDone(ok);
         }
 
+        // the anomaly/* files of the installed build (its zip is kept in GAMMA Coop/builds): bin and gamedata the build replaced.
+        // null = no installed build / no such zip -> every bad file counts as before
+        public static HashSet<string> LoadBuildOwned(string root)
+        {
+            try
+            {
+                InstalledInfo ii = Coop.ReadInstalled(root);
+                string bd = Coop.BuildsDir(root);
+                if (ii == null || ii.BuildId.Length == 0 || !Directory.Exists(bd)) return null;
+                foreach (string zip in Directory.GetFiles(bd, "*.zip"))
+                {
+                    PackInfo pk = Coop.Probe(zip);
+                    if (pk == null || !string.Equals(pk.BuildId, ii.BuildId, StringComparison.OrdinalIgnoreCase)) continue;
+                    HashSet<string> set = new HashSet<string>();
+                    using (ZipArchive z = ZipFile.OpenRead(zip))
+                        foreach (ZipArchiveEntry e in z.Entries)
+                        {
+                            string n = e.FullName.Replace((char)92, '/');
+                            if (n.StartsWith("anomaly/", StringComparison.OrdinalIgnoreCase) && !n.EndsWith("/")) set.Add(n.Substring(8).ToLowerInvariant());
+                        }
+                    return set.Count > 0 ? set : null;
+                }
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        bool IsBuildOwned(string file)
+        {
+            if (!ownLoaded) { ownAnom = LoadBuildOwned(root); ownLoaded = true; }
+            if (ownAnom == null) return false;
+            string n = file.Replace((char)92, '/').TrimStart('.', '/').ToLowerInvariant();
+            string pre = (root.TrimEnd((char)92) + "\\ANOMALY\\").Replace((char)92, '/').ToLowerInvariant();
+            if (n.StartsWith(pre)) n = n.Substring(pre.Length);   // the CLI may report a full path
+            if (n.StartsWith("anomaly/")) n = n.Substring(8);
+            return ownAnom.Contains(n);
+        }
+
+        public int ChkBad { get { lock (L) { return chkBad; } } }
+        public int ChkOwned { get { lock (L) { return chkOwned; } } }
+
         void FullDone()
         {
-            lock (L) { FullOk = true; St[5] = "active"; chkTotal = 0; chkBad = 0; }
+            lock (L) { FullOk = true; St[5] = "active"; chkTotal = 0; chkBad = 0; chkOwned = 0; ownLoaded = false; }
             log("Установка завершена, проверяю Anomaly");
         }
 
@@ -935,6 +981,7 @@ namespace GammaCoop
                 checkDone = true;
             }
             log("Проверка Anomaly: файлов " + chkTotal + ", плохих " + chkBad + ", итог " + (all ? "ок" : "НЕ ок"));
+            if (chkOwned > 0) log("Anomaly: " + chkOwned + " файлов изменены сборкой — ок");
             ProgressFile p = Prog;
             if (all)
             {

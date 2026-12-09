@@ -9,7 +9,7 @@
 $root = $PSScriptRoot
 $code = 0
 try {
-    $files = 'Tui.cs', 'Engine.cs', 'Coop.cs', 'CoopBase.cs', 'Keys.cs', 'Graphics.cs', 'InstallUi.cs', 'Safety.cs', 'Progress.cs', 'Finder.cs', 'Hub.cs', 'View.cs', 'Integrity.cs', 'FastZip.cs', 'UpdateGuard.cs', 'SimTests.cs', 'Media.cs', 'Radmin.cs', 'Settings.cs', 'Mover.cs', 'AddMod.cs', 'TeamUi.cs', 'UpdateUi.cs', 'launcher\CrashLogs.cs', 'launcher\SyncCheck.cs', 'SelfUpdate.cs'
+    $files = 'Tui.cs', 'Engine.cs', 'Coop.cs', 'CoopBase.cs', 'Keys.cs', 'Graphics.cs', 'InstallUi.cs', 'Safety.cs', 'Progress.cs', 'Finder.cs', 'Hub.cs', 'View.cs', 'Integrity.cs', 'FastZip.cs', 'UpdateGuard.cs', 'SimTests.cs', 'Media.cs', 'Characters.cs', 'Radmin.cs', 'Settings.cs', 'Mover.cs', 'AddMod.cs', 'TeamUi.cs', 'UpdateUi.cs', 'launcher\CrashLogs.cs', 'launcher\SyncCheck.cs', 'SelfUpdate.cs'
     $refs = 'System.Core', 'System.Management', 'System.Web.Extensions', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Windows.Forms', 'System.Drawing', 'System.ServiceProcess'
     # the window needs the WebView2 DLLs (installer\webview2); without them a stub is compiled and the console UI runs
     $wv = Join-Path $root 'webview2'

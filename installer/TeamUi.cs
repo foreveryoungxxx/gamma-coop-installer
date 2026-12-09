@@ -21,8 +21,43 @@ namespace GammaCoop
         public int Starts;
         DateTime lastStart = DateTime.MinValue;
 
+        public static Action<string> Log = delegate (string s) { };
+        readonly object startLk = new object();
+
+        // <root>\GAMMA Coop\net_daemon.lnk -> "<root>\GAMMA Coop.exe" --net, minimized; rewritten only when target / arguments / folder differ. null = could not be made
+        public static string EnsureLnk(string root)
+        {
+            try
+            {
+                string exe = Path.Combine(root, "GAMMA Coop.exe");
+                string lnk = Path.Combine(root, @"GAMMA Coop\net_daemon.lnk");
+                Directory.CreateDirectory(Path.GetDirectoryName(lnk));
+                Type t = Type.GetTypeFromProgID("WScript.Shell");
+                object sh = Activator.CreateInstance(t);
+                object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+                Type st = sc.GetType();
+                Func<string, string> get = delegate (string n) { return (string)st.InvokeMember(n, System.Reflection.BindingFlags.GetProperty, null, sc, null) ?? ""; };
+                if (File.Exists(lnk) && string.Equals(get("TargetPath"), exe, StringComparison.OrdinalIgnoreCase) && get("Arguments") == "--net" && string.Equals(get("WorkingDirectory").TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return lnk;
+                st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { exe });
+                st.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "--net" });
+                st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { root.TrimEnd('\\') });
+                st.InvokeMember("WindowStyle", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { 7 });
+                st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+                return lnk;
+            }
+            catch (Exception e) { Log("Ярлык сетевого помощника не создан: " + e.Message); return null; }
+        }
+
+        // the daemon must not run elevated like this window: explorer.exe opens the shortcut with the normal user rights (it can pass --net)
         public static bool DefaultStart(string root)
         {
+            string lnk = EnsureLnk(root);
+            if (lnk != null)
+            {
+                try { Process.Start("explorer.exe", "\"" + lnk + "\""); Log("Сетевой помощник лаунчера запущен через проводник"); return true; }
+                catch (Exception e) { Log("Проводник не запустил ярлык: " + e.Message); }
+            }
+            Log("Запускаю сетевой помощник напрямую (возможно, с правами администратора)");
             ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(root, "GAMMA Coop.exe"), "--net");
             psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = root;
             Process.Start(psi);
@@ -78,10 +113,13 @@ namespace GammaCoop
             catch (Exception e)
             {
                 if (!Refused(e)) throw new Exception("Лаунчер не отвечает — " + Why(e));
-                bool started = false;
-                if ((DateTime.UtcNow - lastStart).TotalSeconds >= 30 && Starter != null)
+                bool started = false, doStart = false;
+                lock (startLk)
                 {
-                    lastStart = DateTime.UtcNow; Starts++;
+                    if (Starter != null && (DateTime.UtcNow - lastStart).TotalSeconds >= 30) { lastStart = DateTime.UtcNow; Starts++; doStart = true; }
+                }
+                if (doStart)
+                {
                     try { started = Starter(Root); }
                     catch (Exception se) { throw new Exception("Лаунчер не отвечает — не получилось его запустить: " + se.Message); }
                 }
@@ -137,6 +175,8 @@ namespace GammaCoop
         {
             Dictionary<string, object> m = new Dictionary<string, object>();
             m["id"] = id; m["nick"] = nick; m["state"] = state; m["online"] = online; m["status"] = status; m["app"] = app; m["buildId"] = build;
+            if (id == "host") m["detail"] = Det("l01_escape", "Кордон", "actor_dolg", 0.76, true);   // host: everything; Бродяга: a part
+            else if (id == "m1") m["detail"] = Det("", "Затон", "freedom", 24, false);
             m["checked"] = state == "member" ? "2026-12-09T18:40:00Z" : ""; m["counts"] = Counts(conflicts); m["conflicts"] = conflicts;
             return m;
         }
@@ -150,6 +190,16 @@ namespace GammaCoop
             Dictionary<string, object> r = new Dictionary<string, object>();
             r["checked"] = "2026-12-09T18:40:00Z"; r["hostBuildId"] = "3fa91c07be42"; r["conflicts"] = cs; r["error"] = "";
             return r;
+        }
+
+        static Dictionary<string, object> Det(string level, string levelName, string faction, double hp, bool inv)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            if (level.Length > 0) d["level"] = level;
+            if (levelName.Length > 0) d["levelName"] = levelName;
+            if (faction.Length > 0) d["faction"] = faction;
+            d["hp"] = hp; d["invictus"] = inv;
+            return d;
         }
 
         static Dictionary<string, object> Roster(string nick, string status, bool online, int[] counts)
@@ -177,7 +227,7 @@ namespace GammaCoop
         {
             Dictionary<string, object> d = new Dictionary<string, object>();
             bool host = Role == "host";
-            d["role"] = Role; d["nick"] = Nick; d["app"] = "Alpha 3";
+            d["role"] = Role; d["nick"] = Nick; d["app"] = "Alpha 3"; d["nickSource"] = host ? "xrrazom" : "windows";
             d["team"] = host ? TeamName : (MeState == "member" ? "Инвиктус" : "");
             d["inviteCodes"] = host ? new object[] { "26.10.20.30", "192.168.1.5" } : new object[0];
             List<object> ms = new List<object>();
@@ -193,8 +243,12 @@ namespace GammaCoop
             List<object> roster = new List<object>();
             if (!host && MeState == "member")
             {
-                roster.Add(Roster("Хост Игорь", "idle", true, new int[4]));
-                roster.Add(Roster(Nick, "idle", true, new int[] { 1, 0, 1, 1 }));
+                Dictionary<string, object> rh = Roster("Хост Игорь", "idle", true, new int[4]);
+                rh["detail"] = Det("l02_garbage", "Свалка", "stalker", 100, true);
+                roster.Add(rh);
+                Dictionary<string, object> rm = Roster(Nick, "idle", true, new int[] { 1, 0, 1, 1 });
+                rm["detail"] = Det("l05_bar", "", "", 0.5, false);   // partial: only the place id and hp
+                roster.Add(rm);
             }
             me["roster"] = roster; me["report"] = !host && MeState == "member" && HasReport ? Report() : null; me["checking"] = Checking;
             d["me"] = me;
@@ -269,6 +323,7 @@ namespace GammaCoop
                 r["id"] = it["id"]; r["group"] = grp;
                 r["title"] = hide ? "???" : it["title"]; r["desc"] = hide ? "Секретное достижение" : it["desc"];
                 r["secret"] = secret; r["unlocked"] = un; r["when"] = un ? "2026-12-0" + (1 + n % 8) + "T21:00:00Z" : "";
+                r["icon"] = hide ? "" : (File.Exists(Path.Combine(AppDir, "ui", "ach", it["id"] + ".png")) ? "ach/" + it["id"] + ".png" : "");
                 r["value"] = hide ? 0 : val; r["goal"] = goal;
                 items.Add(r);
                 int c;
@@ -490,6 +545,7 @@ namespace GammaCoop
             teamWatch = true;
             dcl = new DaemonClient();
             dcl.Starter = DaemonClient.DefaultStart;
+            DaemonClient.Log = Log;
             Thread th = new Thread(delegate ()
             {
                 DateTime lastTeam = DateTime.MinValue, lastAch = DateTime.MinValue;
@@ -587,7 +643,7 @@ namespace GammaCoop
             p.Lines.Clear(); p.Cols.Clear(); p.WText.Clear(); p.WCols.Clear();
             p.Items = null; p.Detail = null;
             teamRows = new List<Dictionary<string, object>>(); teamConf = new List<List<object>>();
-            string mode = "loading", why = "", role = "", team = "", nick = "", app = "", me_state = "";
+            string mode = "loading", why = "", role = "", team = "", nick = "", app = "", me_state = "", nickSrc = "";
             List<object> codes = new List<object>();
             Dictionary<string, object> me = null;
             List<object> myConf = new List<object>();
@@ -595,6 +651,7 @@ namespace GammaCoop
             else if (d != null)
             {
                 role = TStr(d, "role"); nick = TStr(d, "nick"); app = TStr(d, "app"); team = TStr(d, "team");
+                nickSrc = TStr(d, "nickSource"); if (nickSrc != "manual" && nickSrc != "xrrazom" && nickSrc != "windows") nickSrc = "";
                 me = TObj(TGet(d, "me")) ?? new Dictionary<string, object>();
                 me_state = TStr(me, "state");
                 foreach (object c in TArr(TGet(d, "inviteCodes"))) codes.Add(c.ToString());
@@ -612,7 +669,7 @@ namespace GammaCoop
                             if (m == null || ms == "rejected") continue;
                             bool pending = ms == "pending", online = TBool(m, "online");
                             Dictionary<string, object> r = Dict("key", TStr(m, "id"), "id", TStr(m, "id"), "nick", TStr(m, "nick"), "pending", pending, "isHost", TStr(m, "id") == "host", "online", online,
-                                "status", TStr(m, "status"), "statusText", pending ? "ждёт ответа" : StatusText(TStr(m, "status"), online), "app", TStr(m, "app"), "build", Short(TStr(m, "buildId")), "counts", Counts4(TGet(m, "counts")));
+                                "status", TStr(m, "status"), "statusText", pending ? "ждёт ответа" : StatusText(TStr(m, "status"), online), "app", TStr(m, "app"), "build", Short(TStr(m, "buildId")), "counts", Counts4(TGet(m, "counts")), "detail", TeamDetail(TGet(m, "detail")));
                             List<object> conf = TArr(TGet(m, "conflicts"));
                             if (pending) { pend.Add(r); pcs.Add(conf); } else { rows.Add(r); cs.Add(conf); }
                         }
@@ -635,7 +692,7 @@ namespace GammaCoop
                             if (m == null) continue;
                             bool online = TBool(m, "online");
                             teamRows.Add(Dict("key", "r" + (k++) + TStr(m, "nick"), "id", "", "nick", TStr(m, "nick"), "pending", false, "isHost", k == 1, "online", online,
-                                "status", TStr(m, "status"), "statusText", StatusText(TStr(m, "status"), online), "app", TStr(m, "app"), "build", "", "counts", Counts4(TGet(m, "counts"))));
+                                "status", TStr(m, "status"), "statusText", StatusText(TStr(m, "status"), online), "app", TStr(m, "app"), "build", "", "counts", Counts4(TGet(m, "counts")), "detail", TeamDetail(TGet(m, "detail"))));
                             teamConf.Add(new List<object>());
                         }
                         Dictionary<string, object> rep = TObj(TGet(me, "report"));
@@ -723,7 +780,7 @@ namespace GammaCoop
 
             Dictionary<string, object> meUi = Dict("state", me_state, "host", me == null ? "" : TStr(me, "host"), "hostNick", me == null ? "" : TStr(me, "hostNick"), "team", me == null ? "" : TStr(me, "team"), "checking", checking,
                 "checked", me != null && TGet(me, "report") != null ? TStr(TObj(TGet(me, "report")), "checked") : "", "error", me != null && TGet(me, "report") != null ? TStr(TObj(TGet(me, "report")), "error") : "", "reported", me != null && TGet(me, "report") != null);
-            p.Data = Dict("mode", mode, "why", why, "role", role, "nick", nick, "app", app, "team", team, "codes", codes, "members", new List<object>(teamRows.ToArray()), "sel", p.Sel,
+            p.Data = Dict("mode", mode, "why", why, "role", role, "nick", nick, "nickSource", nickSrc, "app", app, "team", team, "codes", codes, "members", new List<object>(teamRows.ToArray()), "sel", p.Sel,
                 "conflicts", confUi, "conflictTotal", shown.Count, "owner", mode == "friendMember" ? nick : (selRow == null ? "" : (string)selRow["nick"]), "ownerHost", selHost,
                 "me", meUi, "update", Dict("state", TStr(upd, "state"), "text", TStr(upd, "text"), "frac", TDbl(upd, "frac")), "primary", primary, "canRebuild", selHost);
         }
@@ -927,8 +984,9 @@ namespace GammaCoop
             p.Lines.Clear(); p.Cols.Clear(); p.WText.Clear(); p.WCols.Clear();
             p.Items = null; achRows = new List<Dictionary<string, object>>();
             achBuilt = st == null ? -1 : st.Ver;
-            List<object> groups = new List<object>(), items = new List<object>();
-            int done = 0;
+            List<object> groups = new List<object>(), items = new List<object>(), groupRaw = new List<object>();
+            int done = 0, secDone = 0, secTotal = 0;
+            Dictionary<string, int> gDone = new Dictionary<string, int>(), gTotal = new Dictionary<string, int>();
             bool offline = st != null && d == null;
             if (d != null)
             {
@@ -938,7 +996,7 @@ namespace GammaCoop
                     Dictionary<string, object> g = TObj(o);
                     if (g == null) continue;
                     gt[TStr(g, "id")] = TStr(g, "title");
-                    groups.Add(Dict("id", TStr(g, "id"), "title", TStr(g, "title"), "done", TInt(g, "done"), "total", TInt(g, "total")));
+                    groupRaw.Add(g);
                 }
                 p.Items = new List<string>();
                 foreach (object o in TArr(TGet(d, "items")))
@@ -946,14 +1004,24 @@ namespace GammaCoop
                     Dictionary<string, object> it = TObj(o);
                     if (it == null) continue;
                     bool un = TBool(it, "unlocked"), secret = TBool(it, "secret"), hide = secret && !un;
-                    string title = hide ? "???" : TStr(it, "title"), desc = hide ? "Секретное достижение — откроется само" : TStr(it, "desc");
+                    string title = hide ? "???" : TStr(it, "title"), desc = hide ? "" : TStr(it, "desc");
                     double val = TDbl(it, "value"), goal = TDbl(it, "goal");
                     if (un) done++;
-                    Dictionary<string, object> r = Dict("id", TStr(it, "id"), "group", TStr(it, "group"), "title", title, "desc", desc, "secret", secret, "unlocked", un, "when", un ? WhenText(TStr(it, "when")) : "", "value", val, "goal", goal);
+                    if (secret) { secTotal++; if (un) secDone++; }
+                    else { int c; string gk = TStr(it, "group"); gTotal[gk] = (gTotal.TryGetValue(gk, out c) ? c : 0) + 1; if (un) gDone[gk] = (gDone.TryGetValue(gk, out c) ? c : 0) + 1; }
+                    Dictionary<string, object> r = Dict("id", TStr(it, "id"), "group", TStr(it, "group"), "title", title, "desc", desc, "secret", secret, "unlocked", un, "when", un ? WhenText(TStr(it, "when")) : "", "value", val, "goal", goal, "icon", AchIconFull(it, hide, TStr(it, "group"), Path.Combine(appDir, "ui")));
                     items.Add(r);
                     string gn; if (!gt.TryGetValue(TStr(it, "group"), out gn)) gn = TStr(it, "group");
                     p.Items.Add((un ? "✓ " : "· ") + gn + ": " + title + (goal > 1 ? " — " + (long)val + "/" + (long)goal : ""));
                 }
+            }
+            foreach (object o in groupRaw)   // only the groups that have a non-secret item, counted without the secret ones (they have their own section)
+            {
+                Dictionary<string, object> g = (Dictionary<string, object>)o;
+                string gk = TStr(g, "id"); int tot, dn;
+                if (!gTotal.TryGetValue(gk, out tot)) continue;
+                gDone.TryGetValue(gk, out dn);
+                groups.Add(Dict("id", gk, "title", TStr(g, "title"), "done", dn, "total", tot));
             }
             if (st == null) LW(p, "Подключаюсь к лаунчеру…", CMuted);
             else if (offline) LW(p, st.Why, CWarn);
@@ -961,7 +1029,7 @@ namespace GammaCoop
             if (p.Items != null && p.Items.Count == 0) p.Items = null;
             p.Keys = offline || d == null ? "[Esc] Назад" : "[↑↓] Выбор   [Del] Сбросить прогресс   [Esc] Назад";
             if (p.Items != null && p.Sel >= p.Items.Count) p.Sel = p.Items.Count - 1;
-            p.Data = Dict("mode", st == null ? "loading" : (offline ? "offline" : "ok"), "why", st == null ? "" : st.Why, "groups", groups, "items", items, "done", done, "total", items.Count);
+            p.Data = Dict("mode", st == null ? "loading" : (offline ? "offline" : "ok"), "why", st == null ? "" : st.Why, "groups", groups, "items", items, "done", done, "total", items.Count, "secret", Dict("done", secDone, "total", secTotal));
         }
 
         void AchResetAct()
@@ -1119,10 +1187,12 @@ namespace GammaCoop
                 fakeD = new FakeDaemon("host"); fakeD.AppDir = appDir; achSt = null; msg = null;
                 HubKey(Key(ConsoleKey.A, 'a')); ViewCheck("hub: [A] page");
                 Dictionary<string, object> ad = pg == null ? null : pg.Data;
-                bool a1 = pg != null && pg.Kind == "achievements" && ad != null && ((List<object>)ad["groups"]).Count == 13 && ((List<object>)ad["items"]).Count == 47 && pg.Items != null && pg.Items.Count == 47 && (int)ad["done"] > 0;
-                bool a2 = a1 && (pg.Items[0].StartsWith("✓ ") || pg.Items[0].StartsWith("· ")) && pg.Lines[0] == "Открыто " + (int)ad["done"] + " из 47";
+                bool a1 = pg != null && pg.Kind == "achievements" && ad != null && ((List<object>)ad["groups"]).Count == AchDefCount("groupsShown") && ((List<object>)ad["items"]).Count == AchDefCount("items") && pg.Items != null && pg.Items.Count == AchDefCount("items") && (int)ad["done"] > 0;
+                bool a2 = a1 && (pg.Items[0].StartsWith("✓ ") || pg.Items[0].StartsWith("· ")) && pg.Lines[0] == "Открыто " + (int)ad["done"] + " из " + AchDefCount("items");
                 bool secretOk = false;
-                foreach (object o in (List<object>)ad["items"]) { Dictionary<string, object> it = (Dictionary<string, object>)o; if ((bool)it["secret"] && !(bool)it["unlocked"]) secretOk = (string)it["title"] == "???" && ((string)it["desc"]).StartsWith("Секретное"); }
+                foreach (object o in (List<object>)ad["items"]) { Dictionary<string, object> it = (Dictionary<string, object>)o; if ((bool)it["secret"] && !(bool)it["unlocked"]) secretOk = (string)it["title"] == "???" && (string)it["desc"] == "" && (string)it["icon"] == ""; }
+                Dictionary<string, object> sc = ad["secret"] as Dictionary<string, object>;
+                secretOk = secretOk && sc != null && (int)sc["total"] > 0 && (int)sc["total"] == CountSecret((List<object>)ad["items"]);
                 step = "ach reset";
                 HubKey(Key(ConsoleKey.Delete, '\0')); ViewCheck("hub: [A] confirm");
                 bool a3 = pg.Kind == "confirm" && pg.Keys.Contains("[Enter] Удалить") && pg.Keys.Contains("[Esc] Отмена") && pg.WText[0].Contains("achievements_backup");
@@ -1131,7 +1201,7 @@ namespace GammaCoop
                 bool a4 = msg == "Сначала закрой игру" && pg.Kind == "achievements" && (int)pg.Data["done"] > 0;
                 FakeD().AchGameRunning = false;
                 HubKey(Key(ConsoleKey.Delete, '\0')); HubKey(Key(ConsoleKey.Enter, '\r')); PumpHub();
-                bool a5 = msg != null && msg.StartsWith("Прогресс сброшен, копия: ") && msg.Contains("achievements_backup") && (int)pg.Data["done"] == 0 && ((List<object>)pg.Data["items"]).Count == 47;
+                bool a5 = msg != null && msg.StartsWith("Прогресс сброшен, копия: ") && msg.Contains("achievements_backup") && (int)pg.Data["done"] == 0 && ((List<object>)pg.Data["items"]).Count == AchDefCount("items");
                 HubKey(Key(ConsoleKey.Delete, '\0')); HubKey(Key(ConsoleKey.Escape, (char)27));
                 bool a6 = pg.Kind == "achievements";
                 SetAchWhy("Лаунчер не отвечает — тест"); PumpHub(); ViewCheck("hub: [A] page offline");
@@ -1147,6 +1217,215 @@ namespace GammaCoop
                 try { Directory.Delete(tmp, true); } catch (Exception) { }
             }
             return "\"hubTeam\":\"" + Esc(teamOk) + "\",\"hubAchievements\":\"" + Esc(achOk) + "\"";
+        }
+
+        // how many groups / items achievements.json has now (the selftests and the view check compare the pages with it; it grows when achievements are added)
+        static int CountSecret(List<object> items) { int n = 0; foreach (object o in items) if ((bool)((Dictionary<string, object>)o)["secret"]) n++; return n; }
+
+        int AchDefCount(string key)
+        {
+            try
+            {
+                Dictionary<string, object> d = Js.DeserializeObject(File.ReadAllText(Path.Combine(appDir, "achievements.json"), Encoding.UTF8)) as Dictionary<string, object>;
+                if (key == "groupsShown")   // groups with at least one non-secret item
+                {
+                    HashSet<string> gs = new HashSet<string>();
+                    foreach (object o in TArr(TGet(d, "items"))) { Dictionary<string, object> it = TObj(o); if (!TBool(it, "secret")) gs.Add(TStr(it, "group")); }
+                    return gs.Count;
+                }
+                return TArr(TGet(d, key)).Count;
+            }
+            catch (Exception) { return -1; }
+        }
+
+        // the icon of an achievement card: "ach/<id>.png" or "". A secret locked one never has an icon. An older launcher sends no "icon" key at all:
+        // then ach/<id>.png is used when that file is in the ui folder. Anything that is not ach/<letters, digits, _ ->.png is dropped.
+        static string AchIconPick(Dictionary<string, object> it, bool hide, string uiDir)
+        {
+            if (hide || it == null) return "";
+            string ic;
+            if (it.ContainsKey("icon")) ic = TStr(it, "icon");
+            else
+            {
+                string id = TStr(it, "id");
+                ic = "ach/" + id + ".png";
+                try { if (!System.Text.RegularExpressions.Regex.IsMatch(ic, @"^ach/[A-Za-z0-9_\-]+\.png$") || !File.Exists(Path.Combine(uiDir, "ach", id + ".png"))) return ""; }
+                catch (Exception) { return ""; }
+            }
+            return System.Text.RegularExpressions.Regex.IsMatch(ic, @"^ach/[A-Za-z0-9_\-]+\.png\z") ? ic : "";
+        }
+
+        // the icon shown on a card: the item's own, else the picture of its group (ach/group_<group>.png, when the file is there), else "" (a placeholder); a locked secret: always ""
+        static string AchIconFull(Dictionary<string, object> it, bool hide, string group, string uiDir)
+        {
+            string ic = AchIconPick(it, hide, uiDir);
+            if (ic.Length > 0 || hide) return ic;
+            try
+            {
+                if (System.Text.RegularExpressions.Regex.IsMatch(group, @"^[A-Za-z0-9_\-]+\z") && File.Exists(Path.Combine(uiDir, "ach", "group_" + group + ".png"))) return "ach/group_" + group + ".png";
+            }
+            catch (Exception) { }
+            return "";
+        }
+
+        static readonly Dictionary<string, string> FactionRu = new Dictionary<string, string> {
+            { "stalker", "Одиночки" }, { "dolg", "Долг" }, { "freedom", "Свобода" }, { "csky", "Чистое Небо" }, { "ecolog", "Учёные" }, { "killer", "Наёмники" }, { "army", "Военные" },
+            { "bandit", "Бандиты" }, { "monolith", "Монолит" }, { "renegade", "Ренегаты" }, { "greh", "Грех" }, { "isg", "ISG" }, { "zombied", "Зомбированные" } };
+
+        // the short status of a team member from "detail" of the daemon: place, faction, hp (-1 = unknown) with its tone, Invictus; null = nothing known
+        static Dictionary<string, object> TeamDetail(object o)
+        {
+            Dictionary<string, object> d = TObj(o);
+            if (d == null) return null;
+            string place = TStr(d, "levelName").Trim();
+            if (place.Length == 0) place = TStr(d, "level").Trim();
+            string fid = TStr(d, "faction").Trim(), faction = "";
+            if (fid.Length > 0)
+            {
+                string k = fid.ToLowerInvariant();
+                if (k.StartsWith("actor_")) k = k.Substring(6);
+                if (!FactionRu.TryGetValue(k, out faction)) faction = fid;
+            }
+            int hp = -1;
+            object ho = TGet(d, "hp");
+            if (ho != null && !(ho is bool) && !(ho is string))
+            {
+                double v = TDbl(d, "hp");
+                if (v <= 1.0) v *= 100;
+                hp = (int)Math.Max(0, Math.Min(100, Math.Round(v)));
+            }
+            bool inv = TBool(d, "invictus");
+            if (place.Length == 0 && faction.Length == 0 && hp < 0 && !inv) return null;
+            return Dict("place", place, "faction", faction, "hp", hp, "tone", hp < 30 ? "bad" : (hp < 60 ? "warn" : "ok"), "invictus", inv);
+        }
+
+        // Alpha 4 of the window: achievement icons, the interface scale (launcher.json "uiScale"), the detail of a team member + the nick hint
+        string RunA4Sim()
+        {
+            string iconOk = "no", scaleOk = "no", detailOk = "no", step = "start";
+            string old = simMediaRoot;
+            FakeDaemon oldFake = fakeD;
+            DaemonState oldT = teamSt, oldA = achSt;
+            string tmp = Path.Combine(Path.GetTempPath(), "gc_a4_" + Guid.NewGuid().ToString("N"));
+            simNoPoll = true;
+            try
+            {
+                string game = Path.Combine(tmp, "game"), ui = Path.Combine(tmp, "ui");
+                MakeTree(game);
+                Directory.CreateDirectory(Path.Combine(ui, "ach"));
+                File.WriteAllBytes(Path.Combine(ui, "ach", "loner.png"), new byte[] { 1 });
+
+                // icons: the validation, the secret rule, the older launcher without the key
+                step = "icons";
+                string[] bad = { "../x.png", "http://evil.example/a.png", "ach/../x.png", "ach/a.png?x=1", "ach/a b.png", "ach/loner.png\n", "ach/loner.jpg", "/ach/loner.png", "ach\\loner.png", "" };
+                bool i1 = AchIconPick(Dict("id", "x", "icon", "ach/loner.png"), false, ui) == "ach/loner.png" && AchIconPick(Dict("id", "x", "icon", "ach/Old-1_a.png"), false, ui) == "ach/Old-1_a.png";
+                bool i2 = true;
+                foreach (string b in bad) if (AchIconPick(Dict("id", "loner", "icon", b), false, ui) != "") i2 = false;
+                bool i3 = AchIconPick(Dict("id", "loner", "icon", "ach/loner.png"), true, ui) == "" && AchIconPick(Dict("id", "loner"), true, ui) == "";
+                bool i4 = AchIconPick(Dict("id", "loner"), false, ui) == "ach/loner.png" && AchIconPick(Dict("id", "nope"), false, ui) == "" && AchIconPick(Dict("id", "../loner"), false, ui) == "";
+                // the fake daemon answers like the real endpoint: file there -> icon, secret locked -> ""
+                FakeDaemon fd = new FakeDaemon("host"); fd.AppDir = appDir;
+                Dictionary<string, object> fa = Js.DeserializeObject(fd.Ach()) as Dictionary<string, object>;
+                bool i5 = fa != null, anyIcon = false, anySecret = false;
+                if (i5) foreach (object o in TArr(TGet(fa, "items")))
+                {
+                    Dictionary<string, object> it = TObj(o);
+                    string id = TStr(it, "id"), ic = TStr(it, "icon");
+                    bool hide = TBool(it, "secret") && !TBool(it, "unlocked");
+                    string want = hide ? "" : (File.Exists(Path.Combine(appDir, "ui", "ach", id + ".png")) ? "ach/" + id + ".png" : "");
+                    if (!it.ContainsKey("icon") || ic != want) i5 = false;
+                    if (ic.Length > 0) anyIcon = true;
+                    if (hide) anySecret = true;
+                }
+                i5 = i5 && anyIcon && anySecret;
+                // the page: a hostile icon of the daemon is dropped, a good one and the older launcher's missing key (file ach\loner.png of the real ui folder) pass
+                step = "icons page";
+                simMediaRoot = game;
+                screen = 3; pg = null; msg = null;
+                fakeD = new FakeDaemon("host"); fakeD.AppDir = appDir; achSt = null;
+                HubKey(Key(ConsoleKey.A, 'a'));
+                SetAchRaw("{\"groups\":[{\"id\":\"g\",\"title\":\"G\",\"done\":1,\"total\":4}],\"items\":[" +
+                    "{\"id\":\"a\",\"group\":\"g\",\"title\":\"A\",\"desc\":\"a\",\"secret\":false,\"unlocked\":true,\"goal\":1,\"value\":1,\"icon\":\"ach/loner.png\"}," +
+                    "{\"id\":\"b\",\"group\":\"g\",\"title\":\"B\",\"desc\":\"b\",\"secret\":false,\"unlocked\":false,\"goal\":1,\"value\":0,\"icon\":\"../x.png\"}," +
+                    "{\"id\":\"c\",\"group\":\"g\",\"title\":\"C\",\"desc\":\"c\",\"secret\":true,\"unlocked\":false,\"goal\":1,\"value\":0,\"icon\":\"ach/loner.png\"}," +
+                    "{\"id\":\"loner\",\"group\":\"g\",\"title\":\"D\",\"desc\":\"d\",\"secret\":false,\"unlocked\":false,\"goal\":1,\"value\":0}]}");
+                BuildAchPage(pg);
+                List<object> pi = pg != null && pg.Kind == "achievements" && pg.Data != null ? (List<object>)pg.Data["items"] : new List<object>();
+                bool i6 = pi.Count == 4 && (string)((Dictionary<string, object>)pi[0])["icon"] == "ach/loner.png" && (string)((Dictionary<string, object>)pi[1])["icon"] == ""
+                    && (string)((Dictionary<string, object>)pi[2])["icon"] == "" && (string)((Dictionary<string, object>)pi[3])["icon"] == (File.Exists(Path.Combine(appDir, "ui", "ach", "loner.png")) ? "ach/loner.png" : "");
+                bool i7 = pi.Count == 4 && (string)((Dictionary<string, object>)pi[2])["desc"] == "" && (string)((Dictionary<string, object>)pi[2])["title"] == "???" && (string)((Dictionary<string, object>)pg.Data["secret"])["total"].ToString() == "1" && ((List<object>)pg.Data["groups"]).Count == 1;
+                HubKey(Key(ConsoleKey.Escape, (char)27));
+                iconOk = (i1 && i2 && i3 && i4 && i5 && i6 && i7).ToString();
+                if (iconOk != "True") iconOk = "False " + Bits(new bool[] { i1, i2, i3, i4, i5, i6, i7 });
+
+                // the scale: the numbers, the file (the other keys stay), a bad file is not touched
+                step = "scale";
+                bool s1 = NormUiScale(40) == 80 && NormUiScale(300) == 150 && NormUiScale(100) == 100 && NormUiScale(113) == 110 && NormUiScale(115) == 120 && NormUiScale(-5) == 80;
+                string sg = Path.Combine(tmp, "scale");
+                bool s2 = ReadUiScale(sg) == 100;   // no file
+                WF(sg, @"GAMMA Coop\launcher.json", "{\"host\":\"10.0.0.5\",\"nick\":\"Ник\",\"skipped\":[\"a\"]}");
+                bool s3 = ReadUiScale(sg) == 100 && WriteUiScale(sg, 110) == null && ReadUiScale(sg) == 110;
+                string lj = File.ReadAllText(NickFile(sg), Encoding.UTF8);
+                bool s4 = lj.Contains("\"uiScale\":110") && lj.Contains("\"host\":\"10.0.0.5\"") && lj.Contains("\"skipped\"") && ReadNick(sg) == "Ник";
+                bool s5 = WriteUiScale(sg, 40) == null && ReadUiScale(sg) == 80 && WriteUiScale(sg, 300) == null && ReadUiScale(sg) == 150 && File.ReadAllText(NickFile(sg), Encoding.UTF8).Contains("\"uiScale\":150");
+                WF(sg, @"GAMMA Coop\launcher.json", "{\"uiScale\":\"abc\"}");
+                bool s6 = ReadUiScale(sg) == 100;
+                WF(sg, @"GAMMA Coop\launcher.json", "{\"uiScale\":300}");
+                bool s7 = ReadUiScale(sg) == 150;
+                WF(sg, @"GAMMA Coop\launcher.json", "{not json");
+                string badRes = WriteUiScale(sg, 120);
+                bool s8 = badRes != null && File.ReadAllText(NickFile(sg), Encoding.UTF8) == "{not json" && ReadUiScale(sg) == 100;
+                scaleOk = (s1 && s2 && s3 && s4 && s5 && s6 && s7 && s8).ToString();
+                if (scaleOk != "True") scaleOk = "False " + Bits(new bool[] { s1, s2, s3, s4, s5, s6, s7, s8 });
+
+                // the detail of a member: the mapping, then through the pages of the host and of a friend
+                step = "detail";
+                Dictionary<string, object> t1 = TeamDetail(Dict("level", "l01_escape", "levelName", "Кордон", "faction", "actor_dolg", "hp", 0.76, "invictus", true));
+                bool d1 = t1 != null && (string)t1["place"] == "Кордон" && (string)t1["faction"] == "Долг" && (int)t1["hp"] == 76 && (string)t1["tone"] == "ok" && (bool)t1["invictus"];
+                Dictionary<string, object> t2 = TeamDetail(Dict("level", "l05_bar", "faction", "stalker", "hp", 24));
+                Dictionary<string, object> t3 = TeamDetail(Dict("faction", "actor_weird", "hp", 55));
+                Dictionary<string, object> t4 = TeamDetail(Dict("faction", "csky", "hp", 100, "levelName", "Бар", "level", "l05_bar"));
+                bool d2 = t2 != null && (string)t2["place"] == "l05_bar" && (string)t2["faction"] == "Одиночки" && (int)t2["hp"] == 24 && (string)t2["tone"] == "bad" && !(bool)t2["invictus"]
+                    && t3 != null && (string)t3["place"] == "" && (string)t3["faction"] == "actor_weird" && (int)t3["hp"] == 55 && (string)t3["tone"] == "warn"
+                    && t4 != null && (string)t4["place"] == "Бар" && (string)t4["faction"] == "Чистое Небо" && (int)t4["hp"] == 100;
+                bool d3 = TeamDetail(null) == null && TeamDetail(Dict()) == null && TeamDetail(Dict("level", "", "faction", "")) == null && TeamDetail(Dict("invictus", false, "hp", "x")) == null && TeamDetail("text") == null;
+                fakeD = new FakeDaemon("host"); fakeD.AppDir = appDir; teamSt = null; TeamPollOnce();
+                HubKey(Key(ConsoleKey.T, 't')); ViewCheck("hub: [T] page host");
+                bool d4 = false, d5 = false;
+                if (pg != null && pg.Kind == "team" && pg.Data != null)
+                {
+                    List<object> rows = (List<object>)pg.Data["members"];
+                    Dictionary<string, object> hostRow = null, brRow = null, newRow = null;
+                    foreach (object o in rows) { Dictionary<string, object> r = (Dictionary<string, object>)o; string nk = (string)r["nick"]; if ((bool)r["isHost"]) hostRow = r; else if (nk == "Бродяга") brRow = r; else if (nk == "Новичок") newRow = r; }
+                    Dictionary<string, object> hd = hostRow == null ? null : hostRow["detail"] as Dictionary<string, object>, bd = brRow == null ? null : brRow["detail"] as Dictionary<string, object>;
+                    d4 = hd != null && (string)hd["place"] == "Кордон" && (string)hd["faction"] == "Долг" && (int)hd["hp"] == 76 && (bool)hd["invictus"] && bd != null && (string)bd["place"] == "Затон" && (string)bd["faction"] == "Свобода" && (string)bd["tone"] == "bad"
+                        && newRow != null && newRow["detail"] == null;
+                    d5 = (string)pg.Data["nickSource"] == "xrrazom";
+                }
+                HubKey(Key(ConsoleKey.Escape, (char)27));
+                fakeD = new FakeDaemon("friend"); fakeD.AppDir = appDir; fakeD.MeState = "member"; teamSt = null; TeamPollOnce();
+                HubKey(Key(ConsoleKey.T, 't')); ViewCheck("hub: [T] page friend member");
+                bool d6 = false;
+                if (pg != null && pg.Kind == "team" && pg.Data != null && (string)pg.Data["mode"] == "friendMember")
+                {
+                    List<object> rows = (List<object>)pg.Data["members"];
+                    Dictionary<string, object> r0 = rows.Count == 2 ? (Dictionary<string, object>)rows[0] : null, r1 = rows.Count == 2 ? (Dictionary<string, object>)rows[1] : null;
+                    Dictionary<string, object> hd = r0 == null ? null : r0["detail"] as Dictionary<string, object>, md = r1 == null ? null : r1["detail"] as Dictionary<string, object>;
+                    d6 = (string)pg.Data["nickSource"] == "windows" && hd != null && (string)hd["place"] == "Свалка" && (string)hd["faction"] == "Одиночки" && (int)hd["hp"] == 100 && (bool)hd["invictus"]
+                        && md != null && (string)md["place"] == "l05_bar" && (string)md["faction"] == "" && (int)md["hp"] == 50 && (string)md["tone"] == "warn";
+                }
+                HubKey(Key(ConsoleKey.Escape, (char)27));
+                detailOk = (d1 && d2 && d3 && d4 && d5 && d6 && pg == null).ToString();
+                if (detailOk != "True") detailOk = "False " + Bits(new bool[] { d1, d2, d3, d4, d5, d6, pg == null });
+            }
+            catch (Exception ex) { iconOk = scaleOk = detailOk = "ошибка (" + step + ") " + ex.Message; }
+            finally
+            {
+                simMediaRoot = old; fakeD = oldFake; teamSt = oldT; achSt = oldA; hEdit = false; simNoPoll = false;
+                screen = 3; pg = null; msg = null;
+                try { Directory.Delete(tmp, true); } catch (Exception) { }
+            }
+            return "\"a4Icons\":\"" + Esc(iconOk) + "\",\"a4Scale\":\"" + Esc(scaleOk) + "\",\"a4Detail\":\"" + Esc(detailOk) + "\"";
         }
 
         // ------------------------------------------------------------ selftests of the client (a stub of the daemon on 127.0.0.1, another port)

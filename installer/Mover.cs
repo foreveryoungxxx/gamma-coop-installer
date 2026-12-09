@@ -65,6 +65,8 @@ namespace GammaCoop
         public static int RetryDelayMs = 2000;
         public static bool ForceCopy;                                     // tests: copy mode on the same drive
         public static Func<string, List<string>> Running = RunningFrom;   // tests replace the probes
+        public static Func<string, List<string[]>> Probe = ProbeProcs;    // { pid, exe path, command line }; tests give a fake list
+        public static Action<int> Kill = KillPid;                         // tests: no real kill
         public static Func<bool> LongPaths = LongPathsOn;
         public static Func<string, long> FreeSpace = FreeOn;
         public static Func<List<string>> Desktops = DefaultDesktops;
@@ -167,10 +169,67 @@ namespace GammaCoop
             finally { FindClose(h); }
         }
 
-        // names of the programs whose exe lies inside the folder (QueryFullProcessImageName works for 32/64-bit alike)
-        static List<string> RunningFrom(string root)
+        // programs whose exe lies inside the folder, as "name (full path)"; our own "GAMMA Coop.exe --net" daemon is not one of them
+        public static List<string> RunningFrom(string root)
         {
             List<string> names = new List<string>();
+            foreach (string[] pr in Probe(root))
+            {
+                if (IsDaemon(root, pr)) continue;
+                string nm = Path.GetFileName(pr[1]) + " (" + pr[1] + ")";
+                if (!names.Contains(nm)) names.Add(nm);
+            }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+
+        // pr = { pid, exe path, command line }: exactly <root>\GAMMA Coop.exe started with --net
+        static bool IsDaemon(string root, string[] pr)
+        {
+            return string.Equals(pr[1], Path.Combine(root.TrimEnd('\\'), "GAMMA Coop.exe"), StringComparison.OrdinalIgnoreCase)
+                && pr[2].IndexOf("--net", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // before a move: stop our own --net daemon of this folder (nothing else), wait up to 5 s; returns how many were stopped
+        public static int StopDaemon(string root)
+        {
+            int n = 0;
+            try
+            {
+                foreach (string[] pr in Probe(root))
+                {
+                    if (!IsDaemon(root, pr)) continue;
+                    int pid;
+                    if (!int.TryParse(pr[0], out pid)) continue;
+                    // the pid may have been reused since the list was made: look again right before the kill
+                    bool still = false;
+                    foreach (string[] p2 in Probe(root)) if (p2[0] == pr[0] && IsDaemon(root, p2)) still = true;
+                    if (!still) continue;
+                    Log("Останавливаю сетевой помощник лаунчера (pid " + pid + ") перед переездом");
+                    Kill(pid); n++;
+                }
+                for (int i = 0; n > 0 && i < 50; i++)
+                {
+                    bool any = false;
+                    foreach (string[] pr in Probe(root)) if (IsDaemon(root, pr)) any = true;
+                    if (!any) break;
+                    Thread.Sleep(100);
+                }
+            }
+            catch (Exception e) { Log("Не удалось остановить сетевой помощник: " + e.Message); }
+            return n;
+        }
+
+        static void KillPid(int pid)
+        {
+            using (Process p = Process.GetProcessById(pid)) p.Kill();
+        }
+
+        // { pid, exe path, command line } of every process whose exe is inside the folder (QueryFullProcessImageName works for 32/64-bit alike).
+        // The command line (WMI) is read only for GAMMA Coop.exe, the others get ""
+        static List<string[]> ProbeProcs(string root)
+        {
+            List<string[]> res = new List<string[]>();
             string pre = root.TrimEnd('\\') + "\\";
             int me = Process.GetCurrentProcess().Id;
             foreach (Process p in Process.GetProcesses())
@@ -188,7 +247,8 @@ namespace GammaCoop
                         {
                             string path = sb.ToString();
                             if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path.Substring(4);
-                            if (path.StartsWith(pre, StringComparison.OrdinalIgnoreCase)) { string nm = Path.GetFileName(path); if (!names.Contains(nm)) names.Add(nm); }
+                            if (path.StartsWith(pre, StringComparison.OrdinalIgnoreCase))
+                                res.Add(new string[] { p.Id.ToString(), path, string.Equals(Path.GetFileName(path), "GAMMA Coop.exe", StringComparison.OrdinalIgnoreCase) ? CmdLine(p.Id) : "" });
                         }
                     }
                     finally { CloseHandle(h); }
@@ -196,8 +256,18 @@ namespace GammaCoop
                 catch (Exception) { }
                 finally { p.Dispose(); }
             }
-            names.Sort(StringComparer.OrdinalIgnoreCase);
-            return names;
+            return res;
+        }
+
+        static string CmdLine(int pid)
+        {
+            try
+            {
+                using (System.Management.ManagementObjectSearcher s = new System.Management.ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + pid))
+                    foreach (System.Management.ManagementBaseObject o in s.Get()) return (string)o["CommandLine"] ?? "";
+            }
+            catch (Exception) { }
+            return "";
         }
 
         // ------------------------------------------------------------ the check (read only)
@@ -218,7 +288,7 @@ namespace GammaCoop
 
                 // programs that run from the folder keep their files open
                 List<string> run = Running(from);
-                if (run.Count > 0) bad.Add(new MoveLine("bad", "Закрой программы, запущенные из папки игры: " + string.Join(", ", run.ToArray()) + " (игра, Mod Organizer, GAMMA Coop, всё из этой папки)"));
+                if (run.Count > 0) bad.Add(new MoveLine("bad", "Закрой программы, запущенные из папки игры: " + string.Join(", ", run.ToArray())));
 
                 // where to
                 bool geometry = true;
@@ -338,6 +408,8 @@ namespace GammaCoop
         {
             MoveReport r = new MoveReport();
             r.Mode = j.Mode;
+            try { if (j.State != "done" && j.From != null) StopDaemon(Norm(j.From) ?? j.From); }
+            catch (Exception) { }
             try { Execute(j, appDir, prog, cancel, r); }
             catch (MoveStop e) { r.Error = e.Message; }
             catch (Exception e)

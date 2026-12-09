@@ -34,7 +34,7 @@ static class Launcher
     static readonly long sessionStart = UnixNow();
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
 
-    static readonly Dictionary<string, string> Locations = new Dictionary<string, string>
+    internal static readonly Dictionary<string, string> Locations = new Dictionary<string, string>
     {
         { "l01_escape", "Кордон" },
         { "l02_garbage", "Свалка" },
@@ -68,7 +68,7 @@ static class Launcher
         { "l13_generators", "Генераторы" }
     };
 
-    static readonly Dictionary<string, string> Factions = new Dictionary<string, string>
+    internal static readonly Dictionary<string, string> Factions = new Dictionary<string, string>
     {
         { "stalker", "Одиночка" },
         { "bandit", "Бандит" },
@@ -91,6 +91,16 @@ static class Launcher
     static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid rfid, uint flags, IntPtr token, out IntPtr path);
     [DllImport("ole32.dll")]
     static extern void CoTaskMemFree(IntPtr p);
+
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lp);
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lp);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
 
     static long UnixNow()
     {
@@ -437,7 +447,7 @@ static class Launcher
     }
 
     // folders where a new build file may arrive
-    static List<string> SearchDirs()
+    internal static List<string> SearchDirs()
     {
         List<string> l = new List<string>();
         string[] c = {
@@ -449,7 +459,7 @@ static class Launcher
     }
 
     // buildId, created (UTC text), sourceComputer from manifest.json of a build zip; only that one entry is read
-    static string[] ReadManifestHead(string zip)
+    internal static string[] ReadManifestHead(string zip)
     {
         try
         {
@@ -497,7 +507,10 @@ static class Launcher
             List<string> l = SkippedBuilds(root);
             if (!l.Contains(buildId)) l.Add(buildId);
             while (l.Count > 20) l.RemoveAt(0);
-            Dictionary<string, object> d = new Dictionary<string, object>();
+            Dictionary<string, object> d = null;   // merge: nick, host, startMode, renderer, uiScale and any other key stay
+            try { if (File.Exists(LauncherJson())) d = json.DeserializeObject(File.ReadAllText(LauncherJson(), Encoding.UTF8)) as Dictionary<string, object>; }
+            catch (Exception) { }
+            if (d == null) d = new Dictionary<string, object>();
             d["skipped"] = l;
             Directory.CreateDirectory(Path.GetDirectoryName(LauncherJson()));
             File.WriteAllText(LauncherJson(), json.Serialize(d), new UTF8Encoding(false));
@@ -731,6 +744,21 @@ static class Launcher
         catch (Exception e) { Log("fatal: " + e); return 1; }
     }
 
+    // GAMMA Coop\launcher.starting: the first launcher instance writes it before the update check / FindHost and removes it after StartMo.
+    // A second instance that finds it younger than 90 s must not start MO2.
+    static string StartingFile() { return Path.Combine(root, @"GAMMA Coop\launcher.starting"); }
+    static void MarkStarting()
+    {
+        try { Directory.CreateDirectory(Path.GetDirectoryName(StartingFile())); File.WriteAllText(StartingFile(), DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)); }
+        catch (Exception) { }
+    }
+    static void ClearStarting() { try { File.Delete(StartingFile()); } catch (Exception) { } }
+    static bool StartingRecently()
+    {
+        try { return File.Exists(StartingFile()) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(StartingFile())).TotalSeconds < 90; }
+        catch (Exception) { return false; }
+    }
+
     static int Run()
     {
         Log("GAMMA Coop launcher " + AppInfo.Version);
@@ -765,21 +793,29 @@ static class Launcher
         }
 
         bool createdNew;
-        using (Mutex mtx = new Mutex(true, "Local\\GAMMACoopLauncher_" + root.ToLowerInvariant().GetHashCode().ToString("x"), out createdNew))
+        using (Mutex mtx = SyncNet.NewMutex("Local\\GAMMACoopLauncher_" + root.ToLowerInvariant().GetHashCode().ToString("x"), true, out createdNew))
         {
             if (!createdNew)
             {
+                // the first launcher is still in its startup phase (update check, FindHost): it starts MO2 itself, a second MO2 would be a race
+                if (StartingRecently()) { Log("another launcher is starting, exiting"); return 0; }
                 // another launcher already bridges RPC; just make sure MO2 is up
                 if (!MoRunning()) StartMo(mo, gammaDir);
                 return 0;
             }
-            // Shift held while opening the shortcut: the GAMMA Coop hub (builds, keys, graphics...) instead of the game
-            if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift && OpenHub()) return 0;
-            if (!MoRunning() && !GameRunning() && (UpdateFromHost() || OfferUpdate())) return 0;
-            EnsureNetDaemon();
-            if (!GameRunning()) CollectCrashes("start");
-            bool gameNow = GameRunning();
-            if (!MoRunning()) StartMo(mo, gammaDir);
+            bool gameNow;
+            MarkStarting();
+            try
+            {
+                // Shift held while opening the shortcut: the GAMMA Coop hub (builds, keys, graphics...) instead of the game
+                if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift && OpenHub()) return 0;
+                if (!MoRunning() && !GameRunning() && (UpdateFromHost() || OfferUpdate())) return 0;
+                EnsureNetDaemon();
+                if (!GameRunning()) CollectCrashes("start");
+                gameNow = GameRunning();
+                if (!MoRunning()) StartMo(mo, gammaDir);
+            }
+            finally { ClearStarting(); }
             StartDotifyBridge();
             StartCoopVoice();
             if (!gameNow) StartSyncCheck();
@@ -925,23 +961,29 @@ static class Launcher
         catch (Exception e) { Log("cannot start CoopVoice: " + e.Message); }
     }
 
-    // true when the mod is enabled in the profile the game runs with
+    // the profile MO2 has selected in its ini (null = none)
+    static string IniProfile(string gammaDir)
+    {
+        string prof = null;
+        string ini = Path.Combine(gammaDir, "ModOrganizer.ini");
+        if (File.Exists(ini))
+            foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
+            {
+                if (!line.StartsWith("selected_profile=", StringComparison.OrdinalIgnoreCase)) continue;
+                string v = line.Substring(17).Trim();
+                if (v.StartsWith("@ByteArray(") && v.EndsWith(")")) v = v.Substring(11, v.Length - 12);
+                prof = v;
+            }
+        return string.IsNullOrEmpty(prof) ? null : prof;
+    }
+
+    // true when the mod is enabled in the profile the game runs with (play_profile.txt -> "GAMMA Coop" -> the ini's selected one)
     static bool ModOn(string mod)
     {
         try
         {
             string gammaDir = Path.Combine(root, "GAMMA");
-            string prof = null;
-            string ini = Path.Combine(gammaDir, "ModOrganizer.ini");
-            if (File.Exists(ini))
-                foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
-                {
-                    if (!line.StartsWith("selected_profile=", StringComparison.OrdinalIgnoreCase)) continue;
-                    string v = line.Substring(17).Trim();
-                    if (v.StartsWith("@ByteArray(") && v.EndsWith(")")) v = v.Substring(11, v.Length - 12);
-                    prof = v;
-                }
-            if (string.IsNullOrEmpty(prof)) prof = PlayProfile(gammaDir);
+            string prof = PlayProfile(gammaDir) ?? IniProfile(gammaDir);
             string ml = prof != null ? Path.Combine(gammaDir, @"profiles\" + prof + @"\modlist.txt") : null;
             if (ml != null && File.Exists(ml))
                 foreach (string line in File.ReadAllLines(ml, Encoding.UTF8))
@@ -949,6 +991,48 @@ static class Launcher
         }
         catch (Exception) { }
         return false;
+    }
+
+    // MO2 started with moshortcut (no main window) shows a small dialog "Mod Organizer is waiting on an application to close before
+    // exiting. AnomalyDX11AVX.exe [Exit Now]" for as long as the game runs; "Exit Now" would take the virtual file system away from the
+    // running game. MO2 2.5.2 has no setting for it (the text comes from its UILocker; lock_gui only affects the main window), so the
+    // dialog is hidden: a visible top-level window of our ModOrganizer.exe, small, while the game runs and MO2 has no big window.
+    // Qt labels are not real windows, so the text cannot be read; the size rule keeps the main window and big dialogs out.
+    static void HideMoWaitDialog()
+    {
+        try
+        {
+            string mo = Path.GetFullPath(Path.Combine(Path.Combine(root, "GAMMA"), "ModOrganizer.exe"));
+            HashSet<uint> pids = new HashSet<uint>();
+            foreach (Process p in Process.GetProcessesByName("ModOrganizer"))
+            {
+                try { if (string.Equals(p.MainModule.FileName, mo, StringComparison.OrdinalIgnoreCase)) pids.Add((uint)p.Id); }
+                catch (Exception) { }
+                finally { p.Dispose(); }
+            }
+            if (pids.Count == 0) return;
+            List<IntPtr> wins = new List<IntPtr>();
+            bool big = false;
+            EnumWindows(delegate (IntPtr h, IntPtr lp)
+            {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                RECT r;
+                if (!pids.Contains(pid) || !IsWindowVisible(h) || !GetWindowRect(h, out r)) return true;
+                if (r.Right - r.Left > 700 || r.Bottom - r.Top > 350) big = true; else wins.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            if (big) return;   // the user opened the real MO2 window: leave all of it alone
+            foreach (IntPtr h in wins)
+            {
+                StringBuilder title = new StringBuilder(256), cls = new StringBuilder(128);
+                GetWindowText(h, title, 256); GetClassName(h, cls, 128);
+                RECT r; GetWindowRect(h, out r);
+                ShowWindow(h, 0);   // SW_HIDE; a hidden window is not enumerated again
+                Log("MO2 wait dialog hidden: title \"" + title + "\", class " + cls + ", " + (r.Right - r.Left) + "x" + (r.Bottom - r.Top));
+            }
+        }
+        catch (Exception e) { Log("hide MO2 dialog: " + e.Message); }
     }
 
     static void StartMo(string mo, string dir)
@@ -992,17 +1076,7 @@ static class Launcher
         try
         {
             string gammaDir = Path.Combine(root, "GAMMA");
-            string prof = null;
-            string ini = Path.Combine(gammaDir, "ModOrganizer.ini");
-            if (File.Exists(ini))
-                foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
-                {
-                    if (!line.StartsWith("selected_profile=", StringComparison.OrdinalIgnoreCase)) continue;
-                    string v = line.Substring(17).Trim();
-                    if (v.StartsWith("@ByteArray(") && v.EndsWith(")")) v = v.Substring(11, v.Length - 12);
-                    prof = v;
-                }
-            if (string.IsNullOrEmpty(prof)) prof = PlayProfile(gammaDir);
+            string prof = PlayProfile(gammaDir) ?? IniProfile(gammaDir);
             string ml = prof != null ? Path.Combine(gammaDir, @"profiles\" + prof + @"\modlist.txt") : null;
             if (ml != null && File.Exists(ml))
                 foreach (string line in File.ReadAllLines(ml, Encoding.UTF8))
@@ -1039,6 +1113,7 @@ static class Launcher
                     string cf = CollectCrashes("game closed");
                     if (cf.Length > 0) ShowCrashNotice(cf);
                 }
+                if (game && MoRunning()) HideMoWaitDialog();
                 if (game || MoRunning()) lastAlive = sw.ElapsedMilliseconds;
                 else if (sw.ElapsedMilliseconds - lastAlive > 15000) break;
 
@@ -1112,10 +1187,32 @@ static class SyncNet
         return Path.Combine(root, rel.Replace('/', '\\'));
     }
 
+    // GAMMA Coop\role.txt: one word, "host" or "friend" (anything else / no file = decided by the old rule: a saved build file exists).
+    // The last action wins: Coop.Build writes "host", loading a build made on another PC writes "friend", the window settings switch writes either.
+    public static string RoleFile(string root) { return Path.Combine(root, @"GAMMA Coop\role.txt"); }
+
+    public static string Role(string root)
+    {
+        try { string f = RoleFile(root); return File.Exists(f) ? File.ReadAllText(f).Trim().ToLowerInvariant() : ""; }
+        catch (Exception) { return ""; }
+    }
+
+    // a named mutex that every user of the session may open, so a non-elevated launcher sees the one made by an elevated daemon (and the other way round)
+    public static Mutex NewMutex(string name, bool owned, out bool created)
+    {
+        System.Security.AccessControl.MutexSecurity sec = new System.Security.AccessControl.MutexSecurity();
+        sec.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            System.Security.AccessControl.MutexRights.Synchronize | System.Security.AccessControl.MutexRights.Modify, System.Security.AccessControl.AccessControlType.Allow));
+        return new Mutex(owned, name, out created, sec);
+    }
+
     public static bool IsHost(string root)
     {
         try
         {
+            string role = Role(root);
+            if (role == "host") return true;
+            if (role == "friend") return false;
             string f = SyncCheck.LastSavedFile(root);
             if (!File.Exists(f)) return false;
             string zp = File.ReadAllText(f, Encoding.UTF8).Trim();
@@ -1214,6 +1311,9 @@ class SyncServer
     int active, lightActive;
     public TeamNode Team;
     public int Active { get { return active; } }
+    // the last /gc/* request from another PC (the daemon stays alive while friends knock)
+    static long lastRemoteTicks;
+    public static DateTime LastRemote { get { return new DateTime(Interlocked.Read(ref lastRemoteTicks), DateTimeKind.Utc); } }
 
     public string BuildIdOrEmpty()
     {
@@ -1317,6 +1417,35 @@ class SyncServer
         }
     }
 
+    string knownId = "", elsewhere = "";
+    DateTime missUntil = DateTime.MinValue;
+
+    // the saved zip is gone: another zip with the id of the last build we served (GAMMA Coop\builds, Desktop, Downloads, LocalSend, inbox); null = none
+    string FindSameBuild()
+    {
+        if (elsewhere.Length > 0 && File.Exists(elsewhere)) return elsewhere;
+        if (DateTime.UtcNow < missUntil) return null;
+        missUntil = DateTime.UtcNow.AddSeconds(30);
+        string want = knownId;
+        try { if (want.Length == 0) want = File.ReadAllText(Path.Combine(root, @"GAMMA Coop\host_build_id.txt"), Encoding.UTF8).Trim(); }
+        catch (Exception) { }
+        if (want.Length == 0) return null;
+        List<string> dirs = new List<string>();
+        dirs.Add(Path.Combine(root, @"GAMMA Coop\builds"));
+        try { dirs.AddRange(Launcher.SearchDirs()); } catch (Exception) { }
+        foreach (string d in dirs)
+        {
+            string[] files;
+            try { files = Directory.Exists(d) ? Directory.GetFiles(d, "*.zip") : new string[0]; } catch (Exception) { continue; }
+            foreach (string f in files)
+            {
+                string[] m = Launcher.ReadManifestHead(f);
+                if (m != null && m[0] == want) { elsewhere = f; Log("sync server: the saved build file is gone, using " + f); return f; }
+            }
+        }
+        return null;
+    }
+
     // the host's current build (cached while the zip does not change)
     Build Current()
     {
@@ -1325,7 +1454,11 @@ class SyncServer
             string lf = SyncCheck.LastSavedFile(root);
             if (!File.Exists(lf)) throw new Exception("у хоста нет сохранённой сборки");
             string zp = File.ReadAllText(lf, Encoding.UTF8).Trim();
-            if (zp.Length == 0 || !File.Exists(zp)) throw new Exception("файл сборки не найден");
+            if (zp.Length == 0 || !File.Exists(zp))
+            {
+                zp = FindSameBuild();
+                if (zp == null) throw new Exception("сборка удалена — пересохрани");
+            }
             FileInfo fi = new FileInfo(zp);
             long stamp = fi.LastWriteTimeUtc.Ticks ^ fi.Length;
             if (cur != null && cur.Zip == zp && cur.Stamp == stamp) return cur;
@@ -1335,6 +1468,8 @@ class SyncServer
             if (b.Manifest == null) throw new Exception("в сборке нет manifest.json");
             Dictionary<string, object> man = SyncNet.ParseManifest(b.Manifest);
             b.BuildId = SyncNet.Str(man, "buildId");
+            try { if (b.BuildId.Length > 0 && b.BuildId != knownId) { File.WriteAllText(Path.Combine(root, @"GAMMA Coop\host_build_id.txt"), b.BuildId, new UTF8Encoding(false)); knownId = b.BuildId; } }
+            catch (Exception) { }
             long bytes = 0;
             List<ManFile> files = SyncNet.Files(man);
             foreach (ManFile f in files) { b.PathSet.Add(f.Path); bytes += f.Size; }
@@ -1393,6 +1528,7 @@ class SyncServer
             }
             bool isLocal = path.StartsWith("/gc/local/", StringComparison.Ordinal), isKnock = path.StartsWith("/gc/team/", StringComparison.Ordinal);
             quiet = isLocal || isKnock;
+            if (!IPAddress.IsLoopback(remoteIp) && path.StartsWith("/gc/", StringComparison.Ordinal)) Interlocked.Exchange(ref lastRemoteTicks, DateTime.UtcNow.Ticks);
             if (isLocal)
             {
                 // not from a browser page (CSRF / DNS rebinding): custom header, no Origin, Host = the loopback name with our port
@@ -2000,6 +2136,27 @@ static class SyncTest
             // the long path file is also seen by the integrity check
             SyncResult sr = SyncCheck.Run(friend);
             Check(sr.Error.Length == 0 && sr.ModsChecked == 1 && sr.Problems.Count == 0, "SyncCheck: " + sr.Error + " mods " + sr.ModsChecked + " problems " + sr.Summary(3));
+            // the saved zip was deleted: a zip with the same buildId in GAMMA Coop\builds still serves the friends
+            File.Copy(hostZip, Path.Combine(host, @"GAMMA Coop\builds\copy.zip"));
+            File.Delete(hostZip);
+            HostProbe pr2 = SyncClient.FindHost(friend, log);
+            Check(pr2 != null && pr2.BuildId == "newbuild0001", "the host does not serve the copy of its build");
+            // role.txt: the last action wins over the old rule
+            File.WriteAllText(SyncNet.RoleFile(host), "friend", new UTF8Encoding(false));
+            File.WriteAllText(SyncNet.RoleFile(friend), "host", new UTF8Encoding(false));
+            Check(!SyncNet.IsHost(host) && SyncNet.IsHost(friend), "role.txt is ignored");
+            File.Delete(SyncNet.RoleFile(host)); File.Delete(SyncNet.RoleFile(friend));
+            File.WriteAllText(SyncCheck.LastSavedFile(host), Path.Combine(host, @"GAMMA Coop\builds\copy.zip"), new UTF8Encoding(false));
+            Check(SyncNet.IsHost(host) && !SyncNet.IsHost(friend), "IsHost without role.txt is wrong");
+            // the mutex is open for Everyone (an elevated daemon vs a non-elevated launcher)
+            bool mcr;
+            using (Mutex tm = SyncNet.NewMutex("Local\\GAMMACoopTest_" + Guid.NewGuid().ToString("N"), false, out mcr))
+            {
+                bool world = false;
+                foreach (System.Security.AccessControl.AuthorizationRule ar in tm.GetAccessControl().GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                    if (((SecurityIdentifier)ar.IdentityReference).IsWellKnown(WellKnownSidType.WorldSid)) world = true;
+                Check(mcr && world, "the mutex has no Everyone rule");
+            }
             res = "SYNCTEST OK";
         }
         catch (Exception e) { res = "SYNCTEST FAIL: " + e.Message; }

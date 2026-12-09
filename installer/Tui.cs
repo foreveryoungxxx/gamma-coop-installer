@@ -194,6 +194,9 @@ namespace GammaCoop
         // window: the WebView2 window (falls back to the console UI if it cannot start); false = the console UI (-Console)
         public static int Run(string rootDir, bool headless, int frames, bool simulate, bool window)
         {
+            lockSim = simulate;
+            if (!headless) { lockFirst = TakeInstanceLock(); lockDone = true; }   // before the constructor reads load_request.txt: a second instance must leave it alone
+            else lockFirst = false;   // a headless run never takes the launcher's request
             App app = new App(rootDir, simulate);
             if (headless) return app.RunHeadless(frames);
             if (window)
@@ -235,16 +238,7 @@ namespace GammaCoop
             }
             catch (Exception) { }
             // the "Загрузить сборку" request left by the launcher (new build found before the game)
-            try
-            {
-                string req = Path.Combine(appDir, "load_request.txt");
-                if (!simulate && File.Exists(req))
-                {
-                    string[] rl = File.ReadAllText(req, Encoding.UTF8).Replace("\r", "").Split('\n');
-                    Safety.DeleteFile(appDir, req, false);
-                    if (rl.Length > 0 && File.Exists(rl[0].Trim())) { loadFile = rl[0].Trim(); loadRoot = rl.Length > 1 && rl[1].Trim().Length > 0 ? rl[1].Trim() : null; loadAuto = rl.Length > 2 && rl[2].Trim() == "auto"; }
-                }
-            }
+            try { StartupRequest(appDir, lockFirst, simulate); }
             catch (Exception) { }
             AddCheck("admin", "права администратора");
             AddCheck("dpi", "обход DPI");
@@ -258,6 +252,22 @@ namespace GammaCoop
             checks.Add(mdb);
             RefreshFolder();
             Log("GAMMA Coop — установщик " + Coop.AppVersion(rootDir) + ", шаг 1. ОС: " + Environment.OSVersion + ". Папка по умолчанию: " + root);
+        }
+
+        // read and delete the request file: line 1 = zip, line 2 = game folder (optional), line 3 = "auto"
+        // at start-up: only the instance that holds the lock takes the file (a second one leaves it for the running one)
+        void StartupRequest(string dir, bool first, bool sim)
+        {
+            string req = Path.Combine(dir, "load_request.txt");
+            if (!sim && first && File.Exists(req)) ReadLoadRequest(dir, req);
+        }
+
+        void ReadLoadRequest(string dir, string req)
+        {
+            string[] rl = File.ReadAllText(req, Encoding.UTF8).Replace("\r", "").Split('\n');
+            try { File.SetAttributes(req, FileAttributes.Normal); } catch (Exception) { }   // a read-only file would never go away
+            Safety.DeleteFile(dir, req, false);
+            if (rl.Length > 0 && File.Exists(rl[0].Trim())) { loadFile = rl[0].Trim(); loadRoot = rl.Length > 1 && rl[1].Trim().Length > 0 ? rl[1].Trim() : null; loadAuto = rl.Length > 2 && rl[2].Trim() == "auto"; }
         }
 
         void AddCheck(string id, string label)
@@ -1116,7 +1126,9 @@ namespace GammaCoop
         }
 
         static Mutex singleInstance;
+        static bool lockDone, lockFirst = true;   // the lock was taken once in Run (a second Mutex in the same process would say "not first")
         const string MutexName = @"Global\GammaCoopInstaller";
+        static bool lockSim;   // -Simulate has its own lock: it must not collide with a real installer
 
         // the single-instance lock; a window that takes over from another one (a move that was handed over, "open from the new folder") waits for it up to a minute
         static bool TakeInstanceLock()
@@ -1126,7 +1138,7 @@ namespace GammaCoop
             DateTime until = DateTime.Now.AddSeconds(wait ? 60 : 0);
             while (true)
             {
-                try { singleInstance = new Mutex(true, MutexName, out first); }
+                try { singleInstance = new Mutex(true, lockSim ? MutexName + "Sim" : MutexName, out first); }
                 catch (Exception) { return true; }   // cannot create the mutex: do not block the install over it
                 if (first || DateTime.Now >= until) return first;
                 try { singleInstance.Dispose(); } catch (Exception) { }
@@ -1151,7 +1163,7 @@ namespace GammaCoop
 
         int RunTui()
         {
-            bool first = TakeInstanceLock();
+            bool first = lockDone ? lockFirst : TakeInstanceLock();
             if (!first)
             {
                 try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }

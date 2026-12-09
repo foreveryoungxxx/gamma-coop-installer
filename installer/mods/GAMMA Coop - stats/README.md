@@ -29,6 +29,11 @@ Internal bookkeeping goes to `gc_stats_state.json` (same folder; the launcher ig
 | freedom_herb_uses | `actor_on_item_use`, section patterns guess (UNVERIFIED), Freedom only |
 | locations_visited, no_armor_location | `level.name()` on first update; no armor = never wore armor on a level, stay >= 10 real min, flagged when leaving it |
 | monolith_reached_chaes, monolith_no_faction_change | level `l12_stancia*` while Monolith; second only if the player never left Monolith in this run |
+| artem_chance | `actor_on_before_hit` with `s_hit.type == hit.explosion` remembers the time and whether a `^af_dragon_eye` artefact is on the belt (`iterate_belt`); credited when the actor dies (`actor_on_before_death`) or goes down (wrap `xrr_wounded.on_wounded_enter`) within 3 s (UNVERIFIED) |
 | overweight_walk | 1 s tick: total weight > 80 and moving 3 ticks in a row |
 
 Not supported (no hook found): team_in_pripyat, contract_ex_friend, bandit_sold_foreign_guns, ecolog_delivered.
+
+## gc_status.json
+Every 5 s: `{"level":"l01_escape","faction":"stalker","hp":87,"invictus":true}` (level id, faction id, health %, running hardcore run not burned).
+The launcher turns it into the team roster "detail" (Russian level / faction names); a file older than 20 s counts as "not in the game".

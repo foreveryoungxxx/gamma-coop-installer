@@ -1566,5 +1566,343 @@ namespace GammaCoop
             if (WriteNick(d, "Пустой") != null || ReadNick(d) != "Пустой") return TFail("пустой файл");
             return "OK";
         }
+
+        // ------------------------------------------------------------ Alpha 4 F-U: the request file, the daemon shortcut, the daemon vs mover / add-mod, the role switch
+        string RunFuSim()
+        {
+            string rq, lk, rn, rl, ml, ri, sl;
+            string tmp = Path.Combine(Path.GetTempPath(), "gc_fu_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            try { rq = FuRequest(tmp); } catch (Exception e) { rq = "исключение " + e.Message; }
+            try { lk = FuLnk(tmp); } catch (Exception e) { lk = "исключение " + e.Message; }
+            try { rn = FuRunning(); } catch (Exception e) { rn = "исключение " + e.Message; }
+            try { rl = FuRole(tmp); } catch (Exception e) { rl = "исключение " + e.Message; }
+            try { ml = FuModdbLimit(); } catch (Exception e) { ml = "исключение " + e.Message; }
+            try { ri = FuReinstall(tmp); } catch (Exception e) { ri = "исключение " + e.Message; }
+            try { sl = FuStuckLoad(tmp); } catch (Exception e) { sl = "исключение " + e.Message; }
+            try { Directory.Delete(tmp, true); } catch (Exception) { }
+            return "\"fuRequest\":\"" + Esc(rq) + "\",\"fuLnk\":\"" + Esc(lk) + "\",\"fuRunning\":\"" + Esc(rn) + "\",\"fuRole\":\"" + Esc(rl) + "\",\"fuModdbLimit\":\"" + Esc(ml) + "\",\"fuReinstall\":\"" + Esc(ri) + "\",\"fuStuckLoad\":\"" + Esc(sl) + "\"";
+        }
+
+        // a second instance leaves load_request.txt alone; the running one takes it when idle and waits when busy
+        string FuRequest(string tmp)
+        {
+            string dir = Path.Combine(tmp, "req");
+            Directory.CreateDirectory(dir);
+            string zip = Path.Combine(dir, "build.zip"), req = Path.Combine(dir, "load_request.txt");
+            File.WriteAllText(zip, "x");
+            string sf = loadFile, sr = loadRoot, rd = reqDir;
+            bool sa = loadAuto, sh = hAuto, she = hEdit;
+            int ss = screen; Page sp = pg; Job sj = job; double sPoll = reqPollAt; Action<string, string> sk = startLoadHook;
+            try
+            {
+                loadFile = null; loadRoot = null; loadAuto = false;
+                File.WriteAllText(req, zip + "\r\n" + Path.Combine(tmp, "game") + "\r\nauto\r\n", new UTF8Encoding(false));
+                // 1) not the first instance: nothing is read, nothing is deleted
+                StartupRequest(dir, false, false);
+                if (!File.Exists(req) || loadFile != null) return "второй экземпляр тронул файл";
+                // 2) simulation never reads it either
+                StartupRequest(dir, true, true);
+                if (!File.Exists(req) || loadFile != null) return "симуляция тронула файл";
+                // 3) the running instance: busy (an install screen) -> the file stays
+                List<string> started = new List<string>();
+                startLoadHook = delegate (string f, string r) { started.Add(f + "|" + r); };
+                reqDir = dir; pg = null; job = null; hEdit = false; hAuto = false;
+                screen = 2; reqPollAt = 0;
+                if (PollLoadRequest() || !File.Exists(req) || started.Count != 0) return "занятое окно взяло файл";
+                screen = 3; pg = new Page(); reqPollAt = 0;
+                if (PollLoadRequest() || !File.Exists(req) || started.Count != 0) return "открытая страница взяла файл";
+                pg = null; reqPollAt = clock.Elapsed.TotalSeconds + 100;
+                if (PollLoadRequest() || !File.Exists(req)) return "опрос чаще раза в 2 секунды";
+                // 4) idle on the hub -> taken, deleted, the load starts with the folder and "auto"
+                reqPollAt = 0;
+                if (!PollLoadRequest() || File.Exists(req) || started.Count != 1 || started[0] != zip + "|" + Path.Combine(tmp, "game") || !loadAuto) return "свободное окно не взяло файл: " + string.Join(";", started.ToArray());
+                // 5) the first instance at start-up takes it
+                File.WriteAllText(req, zip + "\r\n", new UTF8Encoding(false));
+                loadFile = null; loadAuto = false;
+                StartupRequest(dir, true, false);
+                if (File.Exists(req) || loadFile != zip || loadRoot != null) return "первый экземпляр не взял файл";
+                // 6) a read-only request file is still taken and deleted
+                File.WriteAllText(req, zip + "\r\n", new UTF8Encoding(false));
+                File.SetAttributes(req, FileAttributes.ReadOnly);
+                loadFile = null;
+                StartupRequest(dir, true, false);
+                if (File.Exists(req) || loadFile != zip) return "файл только для чтения не взят";
+                // 7) a file that cannot be deleted is tried once, not again (same mtime); a newer file is tried
+                File.WriteAllText(req, zip + "\r\n", new UTF8Encoding(false));
+                started.Clear(); loadFile = null; screen = 3; pg = null; reqSkipKey = null;
+                using (FileStream hold = new FileStream(req, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    reqPollAt = 0;
+                    if (PollLoadRequest() || reqSkipKey == null || started.Count != 0) return "залипший файл: не запомнен";
+                }
+                reqPollAt = 0;
+                if (PollLoadRequest() || !File.Exists(req) || started.Count != 0) return "залипший файл опрошен снова";
+                File.SetLastWriteTime(req, DateTime.Now.AddMinutes(5)); reqPollAt = 0;
+                if (!PollLoadRequest() || File.Exists(req) || started.Count != 1) return "новый файл после залипшего не взят";
+                return "True";
+            }
+            finally
+            {
+                loadFile = sf; loadRoot = sr; loadAuto = sa; hAuto = sh; hEdit = she; screen = ss; pg = sp; job = sj; reqPollAt = sPoll; startLoadHook = sk; reqDir = rd;
+            }
+        }
+
+        // the shortcut for the un-elevated daemon start; the start limit is one start in 30 s even from two threads (the daemon is never started here)
+        string FuLnk(string tmp)
+        {
+            string root = Path.Combine(tmp, "lnkroot");
+            Directory.CreateDirectory(root);
+            string lnk = DaemonClient.EnsureLnk(root);
+            if (lnk == null || !File.Exists(lnk) || lnk != Path.Combine(root, @"GAMMA Coop\net_daemon.lnk")) return "ярлык не создан";
+            string target, work, args, icon;
+            Mover.ReadLink(lnk, out target, out work, out args, out icon);
+            if (!string.Equals(target, Path.Combine(root, "GAMMA Coop.exe"), StringComparison.OrdinalIgnoreCase) || args != "--net" || !string.Equals(work.TrimEnd('\\'), root, StringComparison.OrdinalIgnoreCase)) return "ярлык: " + target + " | " + args + " | " + work;
+            File.SetLastWriteTime(lnk, new DateTime(2001, 1, 1));
+            if (DaemonClient.EnsureLnk(root) != lnk || File.GetLastWriteTime(lnk).Year != 2001) return "ярлык переписан без нужды";
+            // wrong arguments -> rewritten
+            Type t = Type.GetTypeFromProgID("WScript.Shell");
+            object sh = Activator.CreateInstance(t);
+            object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+            sc.GetType().InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "--old" });
+            sc.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+            DaemonClient.EnsureLnk(root);
+            Mover.ReadLink(lnk, out target, out work, out args, out icon);
+            if (args != "--net") return "ярлык с другими аргументами не исправлен";
+            // the start limit
+            File.WriteAllText(Path.Combine(root, "GAMMA Coop.exe"), "x");
+            DaemonClient c = new DaemonClient();
+            c.Port = 1; c.Root = root;
+            int calls = 0;
+            c.Starter = delegate (string r) { System.Threading.Interlocked.Increment(ref calls); return true; };
+            System.Threading.Thread[] ths = new System.Threading.Thread[4];
+            for (int i = 0; i < ths.Length; i++)
+            {
+                ths[i] = new System.Threading.Thread(delegate () { try { c.Call("GET", "/gc/local/team", null); } catch (Exception) { } });
+                ths[i].Start();
+            }
+            foreach (System.Threading.Thread th in ths) th.Join();
+            if (calls != 1 || c.Starts != 1) return "старт чаще раза в 30 секунд: " + calls + "/" + c.Starts;
+            return "True";
+        }
+
+        // Mover.Running ignores our own "GAMMA Coop.exe --net" and shows name + path of the rest; the stop before a move kills only that one (fakes, nothing real)
+        string FuRunning()
+        {
+            string root = @"Q:\fake\Game";
+            string exe = root + @"\GAMMA Coop.exe", mo = root + @"\GAMMA\ModOrganizer.exe", sub = root + @"\old\GAMMA Coop.exe";
+            Func<string, List<string[]>> pr = Mover.Probe; Action<int> kl = Mover.Kill; Action<string> lg = Mover.Log;
+            List<string[]> fake = new List<string[]>();
+            List<int> killed = new List<int>();
+            try
+            {
+                Mover.Log = delegate (string s) { };
+                Mover.Probe = delegate (string r) { return new List<string[]>(fake); };
+                Mover.Kill = delegate (int pid) { killed.Add(pid); fake.RemoveAll(delegate (string[] x) { return x[0] == pid.ToString(); }); };
+                fake.Add(new string[] { "11", exe, "\"" + exe + "\" --net" });
+                if (Mover.RunningFrom(root).Count != 0) return "демон считается помехой";
+                fake.Add(new string[] { "12", exe, "\"" + exe + "\"" });
+                fake.Add(new string[] { "13", mo, "" });
+                fake.Add(new string[] { "14", sub, "--net" });
+                List<string> run = Mover.RunningFrom(root);
+                if (run.Count != 3 || !run.Contains("ModOrganizer.exe (" + mo + ")") || !run.Contains("GAMMA Coop.exe (" + exe + ")") || !run.Contains("GAMMA Coop.exe (" + sub + ")")) return "список помех: " + string.Join(" | ", run.ToArray());
+                int n = Mover.StopDaemon(root);
+                if (n != 1 || killed.Count != 1 || killed[0] != 11 || fake.Count != 3) return "остановка: " + n + " / " + string.Join(",", killed.ConvertAll<string>(delegate (int i) { return i.ToString(); }).ToArray());
+                if (Mover.StopDaemon(root) != 0 || killed.Count != 1) return "остановка без демона что-то убила";
+                // the pid was reused by another program between the list and the kill: nothing is killed
+                int calls = 0;
+                Mover.Probe = delegate (string r2) { calls++; return calls == 1 ? new List<string[]> { new string[] { "21", exe, "\"" + exe + "\" --net" } } : new List<string[]> { new string[] { "21", mo, "" } }; };
+                killed.Clear();
+                if (Mover.StopDaemon(root) != 0 || killed.Count != 0) return "убит процесс с переиспользованным pid";
+                return "True";
+            }
+            finally { Mover.Probe = pr; Mover.Kill = kl; Mover.Log = lg; }
+        }
+
+
+        // ------------------------------------------------------------ Alpha 4 F-U 6-8: the friendly ModDB error, the reinstall question, the stuck load
+        string FuModdbLimit()
+        {
+            string raw = "Error downloading ModDb record https://www.moddb.com/mods/x: Too Many Requests\r\n<!DOCTYPE html><html><head><title>Too Many Requests</title><style>body{color:red}</style></head>"
+                + "<body><h1>Too Many Requests</h1><p>You are hitting our server repeatedly. Please check back in 59mins</p><script>var a = 1 < 2;</script></body></html>\r\nThe given key 'Added' was not present in the dictionary.";
+            string f = FriendlyError(raw);
+            if (!f.Contains("ModDB") || !f.Contains("59 мин") || f.Contains("<") || f.Contains(">") || !f.Contains("Повторить с места")) return "с минутами: " + f;
+            string f2 = FriendlyError("Error downloading ModDb record: hitting our server repeatedly <p>wait</p>");
+            if (!f2.Contains("около часа") || f2.Contains("<") || f2.Contains("мин")) return "без минут: " + f2;
+            string html = "<html><head><style>x{}</style></head><body><h1>502 Bad Gateway</h1><p>nginx &amp; co</p><script>alert(1)</script>" + new string('w', 40) + " " + new string('z', 600) + "</body></html>";
+            string g = FriendlyError(html);
+            if (g.Contains("<") || g.Contains(">") || g.Length > 340 || !g.Contains("502 Bad Gateway") || !g.Contains("nginx & co") || g.Contains("alert") || !g.Contains("подробности в логе")) return "html: " + g;
+            if (FriendlyError("Нет места на диске D:") != "Нет места на диске D:") return "короткий текст изменён";
+            string longPlain = FriendlyError(new string('q', 50) + " " + new string('r', 500));
+            if (longPlain.Length > 340) return "длинный текст не обрезан";
+            return "True";
+        }
+
+        string FuReinstall(string tmp)
+        {
+            string sRoot = root; Page sp = pg; int ss = screen; bool sg = loadGuardTest;
+            try
+            {
+                loadGuardTest = true;
+                // 1) installed.json -> the question with the safe main button
+                string r1 = Path.Combine(tmp, "re1");
+                Directory.CreateDirectory(Path.Combine(r1, "GAMMA Coop"));
+                File.WriteAllText(Coop.InstalledJson(r1), "{}");
+                root = r1; screen = 3; pg = null;
+                HubEnter(0);
+                if (pg == null || pg.Title != "ИГРА УЖЕ УСТАНОВЛЕНА" || !pg.Keys.StartsWith("[Enter] Не переустанавливать") || !pg.Keys.Contains("[F5] Запустить G.A.M.M.A.") || !pg.Keys.Contains("[Y] Всё равно переустановить")) return "нет вопроса при installed.json";
+                if (pg.Lines.Count == 0 || !string.Join(" ", pg.Lines.ToArray()).Contains(r1)) return "в вопросе нет папки";
+                if (screen != 3) return "экран сменился до ответа";
+                // Enter = back to the hub
+                HubKey(Key(ConsoleKey.Enter, '\r'));
+                if (pg != null || screen != 3) return "Enter не вернул в меню";
+                // Y = the normal start of the install
+                HubEnter(0);
+                HubKey(Key(ConsoleKey.Y, 'y'));
+                if (pg != null || screen != 0) return "[Y] не начал установку";
+                // 2) ModOrganizer.exe + 600 mod folders
+                string r2 = Path.Combine(tmp, "re2");
+                WF(r2, @"GAMMA\ModOrganizer.exe", "x");
+                for (int i = 0; i < 600; i++) Directory.CreateDirectory(Path.Combine(r2, @"GAMMA\mods\m" + i));
+                root = r2; screen = 3; pg = null;
+                HubEnter(0);
+                if (pg == null || pg.Title != "ИГРА УЖЕ УСТАНОВЛЕНА" || !string.Join(" ", pg.Lines.ToArray()).Contains("~600")) return "нет вопроса при 600 модах";
+                // 3) an unfinished install: no question
+                string r3 = Path.Combine(tmp, "re3");
+                Directory.CreateDirectory(Path.Combine(r3, "GAMMA Coop"));
+                File.WriteAllText(Coop.InstalledJson(r3), "{}");
+                ProgressFile.Create(r3, "b", "v");
+                root = r3; screen = 3; pg = null;
+                HubEnter(0);
+                if (pg != null || screen != 0) return "незаконченная установка спросила";
+                // 4) an empty folder, and 5) ModOrganizer.exe with few mods
+                string r4 = Path.Combine(tmp, "re4");
+                Directory.CreateDirectory(r4);
+                root = r4; screen = 3; pg = null;
+                HubEnter(0);
+                if (pg != null || screen != 0) return "пустая папка спросила";
+                string r5 = Path.Combine(tmp, "re5");
+                WF(r5, @"GAMMA\ModOrganizer.exe", "x");
+                Directory.CreateDirectory(Path.Combine(r5, @"GAMMA\mods\a"));
+                root = r5; screen = 3; pg = null;
+                HubEnter(0);
+                if (pg != null || screen != 0) return "малая папка спросила";
+                return "True";
+            }
+            finally { root = sRoot; pg = sp; screen = ss; loadGuardTest = sg; }
+        }
+
+        string FuStuckLoad(string tmp)
+        {
+            // a) the anomaly files the installed build replaced do not count as bad
+            string r = Path.Combine(tmp, "st_a");
+            Directory.CreateDirectory(Path.Combine(r, @"GAMMA Coop\builds"));
+            File.WriteAllText(Coop.InstalledJson(r), "{\"buildId\":\"bid1\"}");
+            string zip = Path.Combine(r, @"GAMMA Coop\builds\GAMMA_Coop_build_20261201-1000.zip");
+            using (System.IO.Compression.ZipArchive z = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("manifest.json").Open(), new UTF8Encoding(false))) w.Write("{\"build\":\"GAMMA Coop\",\"format\":2,\"buildId\":\"bid1\",\"created\":\"2026-12-01T10:00:00\"}");
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("anomaly/bin/custom.dll").Open())) w.Write("x");
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("anomaly/gamedata/scripts/x.script").Open())) w.Write("x");
+            }
+            Engine e = new Engine(r, null, delegate (string s) { }, true, Path.Combine(tmp, "app"));
+            e.Feed("{\"type\":\"checksum\",\"file\":\"bin\\\\CUSTOM.dll\",\"status\":\"Mismatch\"}");
+            e.Feed("{\"type\":\"checksum\",\"file\":\"gamedata/scripts/x.script\",\"status\":\"Mismatch\"}");
+            if (e.ChkBad != 0 || e.ChkOwned != 2) return "файлы сборки сочтены плохими: " + e.ChkBad + "/" + e.ChkOwned;
+            e.Feed("{\"type\":\"checksum\",\"file\":\"bin/other.dll\",\"status\":\"Mismatch\"}");
+            e.Feed("{\"type\":\"checksum\",\"file\":\"bin/custom.dll\",\"status\":\"Ok\"}");
+            if (e.ChkBad != 1 || e.ChkOwned != 2) return "чужой файл не сочтён плохим: " + e.ChkBad + "/" + e.ChkOwned;
+            e.Feed("{\"type\":\"checksum\",\"file\":\"" + Path.Combine(r, @"ANOMALY\bin\custom.dll").Replace("\\", "\\\\") + "\",\"status\":\"Mismatch\"}");   // the CLI may give a full path
+            if (e.ChkBad != 1 || e.ChkOwned != 3) return "полный путь файла сборки не узнан: " + e.ChkBad + "/" + e.ChkOwned;
+            string r0 = Path.Combine(tmp, "st_none");
+            Directory.CreateDirectory(r0);
+            Engine e0 = new Engine(r0, null, delegate (string s) { }, true, Path.Combine(tmp, "app"));
+            e0.Feed("{\"type\":\"checksum\",\"file\":\"bin/custom.dll\",\"status\":\"Mismatch\"}");
+            if (e0.ChkBad != 1 || e0.ChkOwned != 0) return "без сборки поведение изменилось";
+
+            // b) StartLoad over an install that stopped at the Anomaly check
+            string sRoot = root; Page sp = pg; int ss = screen; bool sg = loadGuardTest, sj = syncJobs, sh = hStuckLoad;
+            try
+            {
+                loadGuardTest = true; syncJobs = true;
+                string g = Path.Combine(tmp, "st_b");
+                WF(g, @"GAMMA\ModOrganizer.exe", "x");
+                for (int i = 0; i < 120; i++) Directory.CreateDirectory(Path.Combine(g, @"GAMMA\mods\m" + i));
+                ProgressFile pf = ProgressFile.Create(g, "b", "v");
+                pf.MarkDone("tool"); pf.MarkDone("config"); pf.MarkDone("install");
+                screen = 3; pg = null; hStuckLoad = false;
+                StartLoad(null, g);
+                if (pg == null || pg.Title != "УСТАНОВКА НЕ ЗАКОНЧЕНА" || !pg.Keys.StartsWith("[Enter] Загрузить сборку всё равно") || !pg.Keys.Contains("[1] Сначала доустановить")) return "нет предупреждения: " + (pg == null ? "null" : pg.Title);
+                pg.OnEnter(0);
+                if (!hStuckLoad || (pg != null && pg.Title == "УСТАНОВКА НЕ ЗАКОНЧЕНА") || pg == null && job == null) return "Enter не продолжил загрузку";
+                // the install failed at the Anomaly check: "install" is un-marked, the error says so
+                hStuckLoad = false; pg = null; job = null;
+                pf.Unmark("install"); pf.SetRunning(false, "Anomaly не прошла проверку (3 из 900 файлов)");
+                StartLoad(null, g);
+                if (pg == null || pg.Title != "УСТАНОВКА НЕ ЗАКОНЧЕНА") return "после ошибки проверки Anomaly нет предупреждения";
+                // an early stage: the old hard block
+                string g2 = Path.Combine(tmp, "st_c");
+                WF(g2, @"GAMMA\ModOrganizer.exe", "x");
+                for (int i = 0; i < 120; i++) Directory.CreateDirectory(Path.Combine(g2, @"GAMMA\mods\m" + i));
+                ProgressFile p2 = ProgressFile.Create(g2, "b", "v");
+                p2.MarkDone("tool");
+                pg = null; hStuckLoad = false;
+                StartLoad(null, g2);
+                if (pg == null || pg.Title != "НЕЛЬЗЯ ПРИМЕНИТЬ" || hStuckLoad) return "ранняя стадия не заблокирована";
+                // no GAMMA base: blocked
+                string g3 = Path.Combine(tmp, "st_d");
+                ProgressFile p3 = ProgressFile.Create(g3, "b", "v");
+                p3.MarkDone("tool"); p3.MarkDone("config"); p3.MarkDone("install");
+                pg = null;
+                StartLoad(null, g3);
+                if (pg == null || pg.Title != "НЕЛЬЗЯ ПРИМЕНИТЬ") return "без базы не заблокировано";
+                // success: the install is finished
+                if (!FinishStuckLoad(g, null) || !ProgressFile.Load(g).Finished) return "после загрузки установка не закончена";
+                return "True";
+            }
+            finally { root = sRoot; pg = sp; screen = ss; loadGuardTest = sg; syncJobs = sj; hStuckLoad = sh; job = null; hAuto = false; }
+        }
+
+        string RoleLine() { foreach (string l in pg.Lines) if (l.StartsWith("Роль этого ПК")) return l; return ""; }
+
+        // role.txt: read / write / unknown, and the settings row
+        string FuRole(string tmp)
+        {
+            string root = Path.Combine(tmp, "rolegame");
+            Directory.CreateDirectory(root);
+            if (ReadRole(root) != "") return "нет файла";
+            if (WriteRole(root, "host") != null || ReadRole(root) != "host") return "host не записан";
+            string f = Coop.RoleFile(root);
+            byte[] b = File.ReadAllBytes(f);
+            if (Encoding.ASCII.GetString(b) != "host" || File.Exists(f + ".tmp")) return "формат файла";
+            if (WriteRole(root, "friend") != null || ReadRole(root) != "friend") return "friend не записан";
+            if (WriteRole(root, "boss") == null || ReadRole(root) != "friend") return "чужое слово записано";
+            File.WriteAllText(f, "banana", new UTF8Encoding(false));
+            if (ReadRole(root) != "") return "чужое слово прочитано";
+            File.WriteAllText(f, "\uFEFFHost\r\n", new UTF8Encoding(false));
+            if (ReadRole(root) != "host") return "BOM / регистр / перевод строки";
+            File.Delete(f);
+            // the row on the settings page and its keys
+            string old = simMediaRoot; int ss = screen; Page sp = pg;
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(root, "GAMMA"));
+                simMediaRoot = root; screen = 3; pg = null;
+                ShowSettings(root);
+                if (RoleLine() != "Роль этого ПК: не задана — определяется сама   ([H] хост, [F] друг)" || (string)pg.Data["role"] != "") return "строка без роли: " + RoleLine();
+                pg.Hot[ConsoleKey.H]();
+                if (ReadRole(root) != "host" || !RoleLine().StartsWith("Роль этого ПК: Хост") || (string)pg.Data["role"] != "host") return "[H]";
+                pg.Hot[ConsoleKey.F]();
+                if (ReadRole(root) != "friend" || !RoleLine().StartsWith("Роль этого ПК: Друг")) return "[F]";
+                Directory.Delete(Path.Combine(root, "GAMMA"));
+                ShowSettings(root);
+                if (!RoleLine().StartsWith("Роль этого ПК: Сначала установи игру") || (bool)pg.Data["roleOk"]) return "нет игры: строка не выключена";
+                File.Delete(f);
+                pg.Hot[ConsoleKey.H]();
+                if (File.Exists(f)) return "нет игры, а роль записана";
+                return "True";
+            }
+            finally { simMediaRoot = old; screen = ss; pg = sp; msg = null; }
+        }
     }
 }

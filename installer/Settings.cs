@@ -63,7 +63,10 @@ namespace GammaCoop
         static string WriteNick(string r, string nick) { return WriteLauncherKey(r, "nick", nick, "ник"); }
 
         // one text key of GAMMA Coop\launcher.json (nick, startMode, renderer); what = the word for the messages
-        static string WriteLauncherKey(string r, string key, string value, string what)
+        static string WriteLauncherKey(string r, string key, string value, string what) { return WriteLauncherValue(r, key, value, what); }
+
+        // the same for any JSON value (a text or a number)
+        static string WriteLauncherValue(string r, string key, object value, string what)
         {
             try
             {
@@ -105,6 +108,31 @@ namespace GammaCoop
             }
             catch (Exception) { }
             return null;
+        }
+
+        // ------------------------------------------------------------ the size of the window interface (WebView2 zoom), launcher.json "uiScale" = integer percent
+        int uiScaleCur = 100;                  // what the window shows now
+        bool uiScaleLoaded, uiScaleDirty, uiScalePending;   // read from the file / changed and not written yet / changed but no game folder to write to
+        double uiScaleSaveAt, uiScaleNextCheck;
+
+        // 80..150, a multiple of 10
+        static int NormUiScale(int v) { int s = (int)Math.Round(v / 10.0, MidpointRounding.AwayFromZero) * 10; return Math.Max(80, Math.Min(150, s)); }
+
+        // missing / not a number / no file -> 100
+        static int ReadUiScale(string r)
+        {
+            string t = ReadLauncherString(r, "uiScale");
+            int v;
+            if (t == null || !int.TryParse(t.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) return 100;
+            return NormUiScale(v);
+        }
+
+        static string WriteUiScale(string r, int v) { return WriteLauncherValue(r, "uiScale", NormUiScale(v), "размер интерфейса"); }
+
+        // the settings page shows the same numbers as the window
+        void UiScaleMirror()
+        {
+            if (pg != null && pg.Kind == "settings" && pg.Data != null) { pg.Data["uiScale"] = uiScaleCur; pg.Data["uiScalePending"] = uiScalePending; }
         }
 
         // ------------------------------------------------------------ how the game starts (the launcher reads both keys)
@@ -152,6 +180,56 @@ namespace GammaCoop
             return res;
         }
 
+        // ------------------------------------------------------------ the role of this PC: GAMMA Coop\role.txt = "host" or "friend" (Coop.RoleFile; the launcher writes it on Build / Load too, the last action wins)
+        string simRole = "";           // -Simulate with a game folder that does not exist: the role is kept here, nothing is written
+
+        // "host" / "friend"; anything else (missing, empty, unknown word) = "" (the launcher decides on its own)
+        static string ReadRole(string r)
+        {
+            try
+            {
+                string f = Coop.RoleFile(r);
+                if (File.Exists(f))
+                {
+                    string t = File.ReadAllText(f, Encoding.UTF8).Trim().ToLowerInvariant();
+                    if (t == "host" || t == "friend") return t;
+                }
+            }
+            catch (Exception) { }
+            return "";
+        }
+
+        // null = saved (tmp + replace)
+        static string WriteRole(string r, string role)
+        {
+            if (role != "host" && role != "friend") return "Роль может быть только «Хост» или «Друг»";
+            try
+            {
+                string f = Coop.RoleFile(r);
+                Directory.CreateDirectory(Path.GetDirectoryName(f));
+                string tmp = f + ".tmp";
+                File.WriteAllText(tmp, role, new UTF8Encoding(false));
+                if (File.Exists(f)) File.Replace(tmp, f, null);
+                else File.Move(tmp, f);
+                return null;
+            }
+            catch (Exception e) { return "Не получилось записать роль: " + e.Message; }
+        }
+
+        // [H] / [F] on the settings page
+        void SetRole(string r, string role)
+        {
+            bool fake = simulate && !Directory.Exists(r);
+            string err = fake ? null : WriteRole(r, role);
+            if (err != null) { Log("Роль ПК: " + err); SetMsg(err, CBad, 9); return; }
+            if (fake) simRole = role;
+            Log("Роль ПК: " + role);
+            SetMsg(role == "host" ? "Этот ПК — хост. Лаунчер переключится в течение 30 секунд" : "Этот ПК — друг. Лаунчер переключится в течение 30 секунд", COk, 6);
+            int sel = pg != null && pg.Items != null ? pg.Sel : 0;
+            ShowSettings(r);
+            pg.Sel = Math.Max(0, Math.Min(sel, pg.Items.Count - 1));
+        }
+
         // ------------------------------------------------------------ the page
         void StartSettings()
         {
@@ -167,6 +245,10 @@ namespace GammaCoop
             string gamma = Path.Combine(r, "GAMMA"), anomaly = Path.Combine(r, "ANOMALY");
             string nick = ReadNick(r);
             LW(p, "Общие настройки: папки игры, ник для команды и переезд на другую папку или диск.", CMuted);
+            bool roleFake = simulate && !Directory.Exists(r);
+            string role = roleFake ? simRole : ReadRole(r);
+            bool roleOk = roleFake || Directory.Exists(gamma);
+            L(p, "Роль этого ПК: " + (!roleOk ? "Сначала установи игру" : role == "host" ? "Хост" : role == "friend" ? "Друг" : "не задана — определяется сама") + (roleOk ? "   ([H] хост, [F] друг)" : ""), CText);
             L(p, "", CText);
             p.Items = new List<string>();
             p.Items.Add("Папка игры: " + r);
@@ -180,8 +262,9 @@ namespace GammaCoop
             p.Items.Add(UpSettingsLine(up));
             p.Items.Add("Запуск игры: " + (mode == "mo2" ? "Открывать Mod Organizer" : "Сразу в игру"));
             p.Items.Add("Рендер при запуске: " + (rend.Length > 0 ? rend : RendererAuto));
-            p.Data = Dict("root", r, "gamma", gamma, "anomaly", anomaly, "nick", nick, "installer", up, "startMode", mode, "renderer", rend, "rendererLabel", rend.Length > 0 ? rend : RendererAuto, "renderers", titles.ToArray());
-            p.Keys = "[↑↓] Выбор   [Enter] Выбрать   [E] Ник   [M] Переехать   [U] Проверить обновления   [S] Режим запуска   [R] Рендер   [Esc] Назад";
+            p.Data = Dict("root", r, "gamma", gamma, "anomaly", anomaly, "nick", nick, "installer", up, "startMode", mode, "uiScale", uiScaleCur, "uiScalePending", uiScalePending, "renderer", rend, "rendererLabel", rend.Length > 0 ? rend : RendererAuto, "renderers", titles.ToArray());
+            p.Data["role"] = role; p.Data["roleOk"] = roleOk;
+            p.Keys = "[↑↓] Выбор   [Enter] Выбрать   [E] Ник   [M] Переехать   [U] Проверить обновления   [S] Режим запуска   [R] Рендер   [H] Хост   [F] Друг   [Esc] Назад";
             string[] dirs = { r, gamma, anomaly };
             p.OnEnter = delegate (int i)
             {
@@ -201,6 +284,8 @@ namespace GammaCoop
             p.Hot[ConsoleKey.U] = delegate () { UpdateKey(); };
             p.Hot[ConsoleKey.S] = delegate () { ToggleStartMode(r); };
             p.Hot[ConsoleKey.R] = delegate () { ShowRendererPick(r); };
+            p.Hot[ConsoleKey.H] = delegate () { if (roleOk) SetRole(r, "host"); else SetMsg("Сначала установи игру", CWarn, 5); };
+            p.Hot[ConsoleKey.F] = delegate () { if (roleOk) SetRole(r, "friend"); else SetMsg("Сначала установи игру", CWarn, 5); };
             pg = p;
         }
 

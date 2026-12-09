@@ -168,15 +168,26 @@ local function read_all(p)
 	return d
 end
 
+-- every write also goes to <name>.bak.json (gc_stats.bak.json); when the main file is empty / does not parse, the .bak.json is used
+local function bak_name(name)
+	return (string.gsub(name, "%.json$", ".bak.json"))
+end
+
 local function load_table(name)
 	local p = path_of(name)
 	local raw = read_all(p)
-	if not raw or raw == "" then return {} end
-	local ok, res = pcall(parse_json, raw)
-	if ok then return res end
-	dbg("cannot parse " .. name .. ": " .. tostring(res) .. " (kept as .bak)")
+	if not raw then return {} end
+	local ok, res
+	if raw ~= "" then ok, res = pcall(parse_json, raw) end
+	if ok and type(res) == "table" then return res end
+	dbg("cannot parse " .. name .. ": " .. tostring(res) .. " (kept as .bak, trying " .. bak_name(name) .. ")")
 	local f = io.open(p .. ".bak", "wb")
 	if f then f:write(raw) f:close() end
+	local braw = read_all(path_of(bak_name(name)))
+	if braw and braw ~= "" then
+		local ok2, res2 = pcall(parse_json, braw)
+		if ok2 and type(res2) == "table" then return res2 end
+	end
 	return {}
 end
 
@@ -188,6 +199,8 @@ local function write_table(name, tbl)
 	if f2 then
 		f2:write(data)
 		f2:close()
+		local fb = io.open(path_of(bak_name(name)), "wb")
+		if fb then fb:write(data) fb:close() end
 		return true
 	end
 	return false
@@ -205,7 +218,7 @@ local PUBLIC_NUM = {
 }
 local PUBLIC_FLAG = {
 	"early_death", "friendly_grenade", "team_all_paid", "overweight_walk",
-	"no_armor_location", "monolith_reached_chaes", "monolith_no_faction_change",
+	"no_armor_location", "monolith_reached_chaes", "monolith_no_faction_change", "artem_chance",
 }
 local INTERNAL_MAPS = {
 	"runs", "burned", "won", "levels", "species", "kinds", "friend_secs", "paid", "mon_left",
@@ -427,8 +440,44 @@ local function on_npc_before_hit(obj, s_hit)
 	end
 end
 
+-- ------------------------------------------- "Artem's chance" (UNVERIFIED in game)
+-- Perk Based Artefacts: the Dragon's Eye (section af_dragon_eye, ru name "Glaz drakona") makes a body the
+-- bearer just killed detonate (spawns ied_new_blow at the victim). If that explosion kills / downs the
+-- bearer, the achievement is credited. Plan: remember an explosion hit on the actor together with the
+-- belt state at that moment, and credit it when the actor dies / goes down within EXPLOSION_DEATH_MS.
+-- Unverified: that s_hit.type == hit.explosion reaches actor_on_before_hit for this blast, and the
+-- xrr_wounded.on_wounded_enter name / call timing under xrRazom (wrapped only if it exists).
+local EXPLOSION_DEATH_MS = 3000
+local last_expl_ms = -100000
+local last_expl_eye = false
+
+local function dragon_eye_on_belt()
+	local found = false
+	db.actor:iterate_belt(function(owner, obj)
+		local sec = obj and obj:section()
+		if sec and string.find(sec, "^af_dragon_eye") then found = true end
+	end)
+	return found
+end
+
+local function on_actor_before_hit(s_hit, bone_id, flags)
+	if not (s_hit and db.actor and hit and s_hit.type == hit.explosion) then return end
+	last_expl_ms = time_global()
+	last_expl_eye = dragon_eye_on_belt()
+end
+
+local function check_artem_chance(why)
+	if last_expl_eye and time_global() - last_expl_ms <= EXPLOSION_DEATH_MS then
+		setflag("artem_chance")
+		dbg("artem_chance: " .. tostring(why))
+		last_expl_eye = false
+		flush(true)
+	end
+end
+
 -- ----------------------------------------------------------- death / revive
 local function on_actor_before_death()
+	check_artem_chance("actor_on_before_death")
 	-- Under xrRazom a real death is reported via on_wounded_exit(reason 2); use this
 	-- callback only when there is no coop session (solo / xrRazom absent).
 	if G("XrrSessionActive") then return end
@@ -593,6 +642,26 @@ local function on_first_update()
 	level_check()
 end
 
+-- ------------------------------------------------ live status for the launcher
+-- <savedgames>\gc_status.json every 5 s: {"level":"<level id>","faction":"<id>","hp":<0-100>,"invictus":true|false}
+-- The launcher maps ids to Russian names and puts it into the team roster ("detail"). Invictus = a hardcore
+-- run that has not burned. Stale file (> 20 s) = game closed / menu.
+local function write_status()
+	if not db.actor then return end
+	local lvl = level.name() or ""
+	local hp = math.floor(db.actor.health * 100 + 0.5)
+	local inv = false
+	if hardcore() then
+		local u = run_uuid()
+		inv = not (u and I.burned[u])
+	end
+	local f = io.open(path_of("gc_status.json"), "wb")
+	if f then
+		f:write(string.format('{"level":"%s","faction":"%s","hp":%d,"invictus":%s}', esc(lvl), esc(actor_fac()), hp, inv and "true" or "false"))
+		f:close()
+	end
+end
+
 -- ------------------------------------------------------------------- tick
 local overweight_ticks = 0
 local function tick(t)
@@ -664,6 +733,8 @@ local function tick(t)
 	tick_n = tick_n + 1
 	if tick_n % 5 == 0 then
 		check_invictus()
+		local oks, errs = pcall(write_status)
+		if not oks then dbg("status: " .. tostring(errs)) end
 		-- best streak of whole real days without giving money to friends
 		local days = math.floor((os.time() - I.last_give) / 86400)
 		if days > 0 then setmax(S, "no_transfer_days", days) end
@@ -734,6 +805,17 @@ local function install_wraps()
 			end
 		end
 	end)
+	-- xrRazom: the local player goes down (reason of the later exit may be a revive, so the explosion is credited here too)
+	try_wrap("wenter", function()
+		if not wrapped.wenter and type(xrr_wounded) == "table" and type(xrr_wounded.on_wounded_enter) == "function" then
+			wrapped.wenter = true
+			local orig = xrr_wounded.on_wounded_enter
+			xrr_wounded.on_wounded_enter = function(...)
+				pcall(function() if loaded then check_artem_chance("wounded_enter") end end)
+				return orig(...)
+			end
+		end
+	end)
 	try_wrap("precov", function()
 		if not wrapped.precov and type(xrr_wounded) == "table" and type(xrr_wounded.on_peer_recovered) == "function" then
 			wrapped.precov = true
@@ -800,6 +882,7 @@ function on_game_start()
 	reg("npc_on_death_callback", on_npc_death)
 	reg("monster_on_death_callback", on_monster_death)
 	reg("npc_on_before_hit", on_npc_before_hit)
+	reg("actor_on_before_hit", on_actor_before_hit)
 	reg("actor_on_before_death", on_actor_before_death)
 	reg("actor_on_interaction", on_interaction)
 	reg("actor_on_item_take", on_item_take)

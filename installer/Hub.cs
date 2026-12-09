@@ -110,10 +110,47 @@ namespace GammaCoop
             if (d != null) d(j);
         }
 
+        // the launcher drops <appDir>\load_request.txt while this window is already open: every 2 s, when the app is idle on the hub, take it like at start-up
+        string reqDir;                 // tests: a folder instead of appDir (in -Simulate the real one is never polled)
+        double reqPollAt;
+        string reqSkipKey;             // the request file that could not be deleted (path + mtime): not retried
+        Action<string, string> startLoadHook;   // tests: instead of StartLoad
+        bool HubIdle() { return screen == 3 && pg == null && job == null && !hEdit && !movingNow && !hAuto; }
+
+        // true = a request was taken and the load started
+        bool PollLoadRequest()
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            if (now < reqPollAt) return false;
+            reqPollAt = now + 2;
+            if (simulate && reqDir == null) return false;
+            try
+            {
+                string req = Path.Combine(reqDir ?? appDir, "load_request.txt");
+                if (!File.Exists(req) || !HubIdle()) return false;
+                string key = req + "|" + File.GetLastWriteTimeUtc(req).Ticks;
+                if (key == reqSkipKey) return false;
+                loadFile = null;
+                try { ReadLoadRequest(reqDir ?? appDir, req); }
+                catch (Exception e) { reqSkipKey = key; Log("load_request.txt не удалился (" + e.Message + ") — больше не трогаю этот файл"); return false; }
+                if (loadFile == null) return false;
+                Log("Новая сборка от лаунчера: " + loadFile);
+                if (startLoadHook != null) startLoadHook(loadFile, loadRoot); else StartLoad(loadFile, loadRoot);
+                return true;
+            }
+            catch (Exception e) { Log("load_request.txt: " + e.Message); return false; }
+        }
+
         void PumpHub()
         {
             PumpJob();
+            PollLoadRequest();
             UpdatePump();
+            if (hStuckLoad && eng != null && eng.Load)
+            {
+                if (eng.Phase == Phase.Failed) hStuckLoad = false;
+                else if (eng.Phase == Phase.Done) { hStuckLoad = false; FinishStuckLoad(hRoot, eng.CheckRes); }
+            }
             if (hAuto && eng != null && eng.Load)
             {
                 if (eng.Phase == Phase.Failed) hAuto = false;
@@ -283,7 +320,7 @@ namespace GammaCoop
         {
             Page p = NewPage(title);
             p.Kind = "error";
-            foreach (string raw in text.Replace("\r", "").Split('\n')) { if (raw.Trim().Length > 0) LW(p, raw.Trim(), CBad); }
+            foreach (string raw in FriendlyError(text).Replace("\r", "").Split('\n')) { if (raw.Trim().Length > 0) LW(p, raw.Trim(), CBad); }
             L(p, "", CText);
             L(p, "Ничего не изменено.", CText);
             p.Keys = "[Enter] В меню";
@@ -315,6 +352,7 @@ namespace GammaCoop
                 case ConsoleKey.K: StartKeys(); break;
                 case ConsoleKey.V: StartGfx(); break;
                 case ConsoleKey.L: StartCrashes(); break;
+                case ConsoleKey.C: StartChars(); break;
                 case ConsoleKey.S: StartShots(); break;
                 case ConsoleKey.J: StartLogs(); break;
                 case ConsoleKey.D: OpenModdb(); break;
@@ -419,7 +457,7 @@ namespace GammaCoop
                 string rdl = RadminLine();
                 RadminInfo rdi = RadminNow();
                 if (rdl != null) Markup(94 - rdl.Length - 2, 22, " " + rdl + " ", rdi.State == "on" ? COk : (rdi.State == "off" ? CWarn : CMuted));
-                string mk = "[S] Скриншоты [J] Логи [D] ModDB [W] Radmin [M] Мод [N] Настройки [T] Команда [A] Достижения";
+                string mk = "[C] Сейвы [S] Скриншоты [J] Логи [D] ModDB [W] VPN [M] Мод [N] Настройки [T] Команда [A] Достижения";
                 if (pendRoot == null && rl == null) Markup((W - mk.Length) / 2, 21, mk, CMuted);
                 if (UpAvail()) Markup(20, 22, " Вышла " + upCheck.Latest + " — [U] обновить ", COk);
             }
@@ -523,11 +561,46 @@ namespace GammaCoop
         {
             hubSel = i;
             Log("Меню: пункт " + (i + 1));
-            if (i == 0) { pathRelaxed = false; RefreshFolder(); screen = 0; }
+            if (i == 0)
+            {
+                int have = (!simulate || loadGuardTest) ? WorkingInstallMods(root) : -1;
+                if (have >= 0) { ShowReinstallConfirm(root, have); return; }
+                pathRelaxed = false; RefreshFolder(); screen = 0;
+            }
             else if (i == 1) StartLoad(null, null);
             else if (i == 2) StartSave();
             else if (i == 3) StartRepairHub();
             else StartIntegrity();
+        }
+
+        // the folder already holds a working install and no unfinished one: installed.json, or ModOrganizer.exe + more than 500 mod folders.
+        // The number of mod folders, -1 = not a working install (empty, unfinished, ...)
+        static int WorkingInstallMods(string r)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(r) || !Directory.Exists(r)) return -1;
+                ProgressFile pf = ProgressFile.Load(r);
+                if (pf != null && !pf.Finished) return -1;
+                string mods = Path.Combine(r, @"GAMMA\mods");
+                int n = Directory.Exists(mods) ? Directory.GetDirectories(mods).Length : 0;
+                if (File.Exists(Coop.InstalledJson(r)) || (File.Exists(Path.Combine(r, @"GAMMA\ModOrganizer.exe")) && n > 500)) return n;
+            }
+            catch (Exception) { }
+            return -1;
+        }
+
+        // [1] on a working install: the safe choice is the main one
+        void ShowReinstallConfirm(string r, int mods)
+        {
+            Page p = NewPage("ИГРА УЖЕ УСТАНОВЛЕНА");
+            p.Kind = "info";
+            LW(p, "Игра уже установлена в " + r + ". Переустановка заново проверит все ~" + (mods > 0 ? mods : 437) + " модов на ModDB (долго, ModDB может временно ограничить). Для игры просто нажми «Запустить G.A.M.M.A.». Всё равно переустановить?", CWarn);
+            p.Keys = "[Enter] Не переустанавливать   [F5] Запустить G.A.M.M.A.   [Y] Всё равно переустановить";
+            p.OnEnter = delegate (int i) { HubHome(); };
+            p.Hot[ConsoleKey.F5] = delegate () { LaunchGame(); };
+            p.Hot[ConsoleKey.Y] = delegate () { Log("Переустановка заново: подтверждена"); pg = null; pathRelaxed = false; RefreshFolder(); screen = 0; };
+            pg = p;
         }
 
         // ------------------------------------------------------------ finding the game folder
@@ -845,11 +918,12 @@ namespace GammaCoop
             PickRoot(rootPreset, delegate (string r)
             {
                 hRoot = r;
-                if (!simulate)
+                if (!simulate || loadGuardTest)
                 {
                     ProgressFile pf = Safety.Inspect(r) == FolderState.Ours ? ProgressFile.Load(r) : null;
                     if (pf != null && !pf.Finished)
                     {
+                        if (OnlyAnomalyOpen(r, pf)) { ShowStuckLoad(r, file); return; }
                         InfoPage("НЕЛЬЗЯ ПРИМЕНИТЬ", CWarn, "В этой папке установка G.A.M.M.A. не закончена.", "", "Сначала закончи её: в меню выбери [1] — установщик продолжит с места.");
                         return;
                     }
@@ -857,6 +931,52 @@ namespace GammaCoop
                 if (file != null) ChooseBuild(r, file);
                 else OfferRepairFile(r, delegate () { ChooseBuild(r, null); });
             });
+        }
+
+        bool hStuckLoad;               // the load was started over an install whose only open part is the Anomaly check: finish the install when the load is done
+        bool loadGuardTest;            // tests: the "install is not finished" guard of StartLoad also works in -Simulate (on a fake folder)
+
+        // the install stopped only at the Anomaly check: the GAMMA base is there (ModOrganizer.exe + the mods), the stages before the check are done
+        // (the check failing un-marks "install" itself, so a done install is not required when the last error is the Anomaly check)
+        static bool OnlyAnomalyOpen(string r, ProgressFile pf)
+        {
+            try
+            {
+                if (!pf.IsDone("tool") || !pf.IsDone("config") || pf.IsDone("check")) return false;
+                if (!File.Exists(Path.Combine(r, @"GAMMA\ModOrganizer.exe"))) return false;
+                string mods = Path.Combine(r, @"GAMMA\mods");
+                if (!Directory.Exists(mods) || Directory.GetDirectories(mods).Length < 100) return false;
+                return pf.IsDone("install") || (pf.LastError ?? "").IndexOf("Anomaly", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch (Exception) { return false; }
+        }
+
+        void ShowStuckLoad(string r, string file)
+        {
+            Page p = NewPage("УСТАНОВКА НЕ ЗАКОНЧЕНА");
+            p.Kind = "info";
+            LW(p, "Установка не закончена: не прошла проверка файлов Anomaly. Загрузка сборки сама вернёт bin и gamedata и проверит их.", CWarn);
+            p.Keys = "[Enter] Загрузить сборку всё равно   [1] Сначала доустановить   [Esc] Назад";
+            Action go = delegate ()
+            {
+                Log("Загрузка сборки поверх незаконченной установки (не прошла проверка Anomaly)");
+                hStuckLoad = true;
+                if (file != null) ChooseBuild(r, file);
+                else OfferRepairFile(r, delegate () { ChooseBuild(r, null); });
+            };
+            p.OnEnter = delegate (int i) { go(); };
+            p.Hot[ConsoleKey.D1] = delegate () { pg = null; HubEnter(0); };
+            p.Hot[ConsoleKey.NumPad1] = p.Hot[ConsoleKey.D1];
+            pg = p;
+        }
+
+        // the load and its integrity check went fine -> the install counts as finished (false = the check found problems)
+        bool FinishStuckLoad(string r, IntegrityResult cr)
+        {
+            if (cr != null && !cr.Ok) { Log("Установка остаётся незаконченной: проверка целостности нашла проблемы"); return false; }
+            ProgressFile pf = ProgressFile.Load(r);
+            if (pf != null && !pf.Finished) { pf.SetFinished(); Log("Сборка загружена и проверена — установка отмечена законченной"); }
+            return true;
         }
 
         string BuildLine(PackInfo p, string curId)
@@ -1171,7 +1291,7 @@ namespace GammaCoop
                     p.Hot[ConsoleKey.U] = delegate () { ConfirmFullSync(r, pi, plan, d); };
                 }
             }
-            L(p, "Куда ставить: [P] кооп-профиль «GAMMA Coop» / основной профиль — сейчас: " + (hCoopProfile ? "КООП-ПРОФИЛЬ (основной не трогаю)" : "основной профиль (как раньше)"), hCoopProfile ? CText : CWarn);
+            LW(p, "Куда ставить: [P] кооп-профиль «GAMMA Coop» / основной профиль — сейчас: " + (hCoopProfile ? "КООП-ПРОФИЛЬ (отдельный список модов; файлы модов, bin и настройки общие для всех профилей)" : "основной профиль (как раньше)"), hCoopProfile ? CText : CWarn);
             keys = keys.Replace("[Esc]", "[P] Куда   [Esc]");
             p.Hot[ConsoleKey.P] = delegate () { hCoopProfile = !hCoopProfile; ShowDiff(r, pi, plan, d); };
             if (pi.HasKeybinds)
@@ -2519,7 +2639,7 @@ namespace GammaCoop
                 eng.Stop(); eng = null;
             }
             simRepairFile = false;
-            string mediaKeys = RunMediaSim() + "," + RunSettingsSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunUpdateSim();   // their frames are not counted in hubFrames
+            string mediaKeys = RunMediaSim() + ",\"hubChars\":\"" + RunCharsSim() + "\"," + RunSettingsSim() + "," + RunFuSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunA4Sim() + "," + RunUpdateSim();   // their frames are not counted in hubFrames
             screen = 3; pg = null; syncJobs = false;
             return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubPlay\":\"" + playOk + "\",\"hubLaunch\":\"" + launchOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"," + mediaKeys;
         }

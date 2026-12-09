@@ -32,7 +32,7 @@ namespace GammaCoop
             code = 0; why = "";
             string wvDir = Path.Combine(appDir, "webview2"), uiDir = Path.Combine(appDir, "ui");
             if (!File.Exists(Path.Combine(uiDir, "index.html"))) { why = "нет папки ui\\index.html"; return false; }
-            bool first = TakeInstanceLock();
+            bool first = lockDone ? lockFirst : TakeInstanceLock();
             if (!first)
             {
                 Log("Второй запуск: установщик уже запущен");
@@ -60,7 +60,7 @@ namespace GammaCoop
                 th.Start();
                 th.Join();
                 if (fatal != null) throw new Exception("окно: " + fatal.Message, fatal);
-                if (win != null) { why = win; try { singleInstance.ReleaseMutex(); singleInstance.Dispose(); } catch (Exception) { } return false; }
+                if (win != null) { why = win; try { singleInstance.ReleaseMutex(); singleInstance.Dispose(); } catch (Exception) { } lockDone = false; return false; }
                 return true;
             }
             finally { try { if (singleInstance != null) singleInstance.ReleaseMutex(); } catch (Exception) { } }
@@ -136,7 +136,23 @@ namespace GammaCoop
                     // (a folder mapping set after the page is up did not take effect, so the requests are answered here)
                     core.AddWebResourceRequestedFilter("https://shots.gammacoop.example/*", CoreWebView2WebResourceContext.All);
                     core.WebResourceRequested += delegate (object s5, CoreWebView2WebResourceRequestedEventArgs e5) { ShotRequest(core, st, e5); };
+                    // the thumbnails of the characters page: https://saves.gammacoop.example/<40 hex>.png from the thumbnail cache
+                    core.AddWebResourceRequestedFilter("https://saves.gammacoop.example/*", CoreWebView2WebResourceContext.All);
+                    core.WebResourceRequested += delegate (object s6, CoreWebView2WebResourceRequestedEventArgs e6) { SaveThumbRequest(core, e6); };
                     core.NewWindowRequested += delegate (object s1, CoreWebView2NewWindowRequestedEventArgs e1) { e1.Handled = true; };
+                    // the interface scale: the zoom of the page; Ctrl + wheel is folded back into the same value (clamped, snapped, saved)
+                    ApplyZoom(st);
+                    core.NavigationCompleted += delegate { ApplyZoom(st); };
+                    w.ZoomFactorChanged += delegate
+                    {
+                        try
+                        {
+                            int v = NormUiScale((int)Math.Round(w.ZoomFactor * 100));
+                            if (v != uiScaleCur) SetUiScale(st, v, 1.0);
+                            else ApplyZoom(st);
+                        }
+                        catch (Exception) { }
+                    };
                     core.NavigationStarting += delegate (object s2, CoreWebView2NavigationStartingEventArgs e2) { if (!e2.Uri.StartsWith("https://gammacoop.example/")) e2.Cancel = true; };
                     core.WebMessageReceived += delegate (object s3, CoreWebView2WebMessageReceivedEventArgs e3)
                     {
@@ -215,6 +231,7 @@ namespace GammaCoop
             double now = clock.Elapsed.TotalSeconds;
             bool acted = false;
             if (st.Smoke != null && st.Ready) SmokeStep(st, f, now, smokeDir);
+            UiScaleTick(st, now);
             while (st.Actions.Count > 0)
             {
                 Dictionary<string, object> a = st.Actions[0];
@@ -245,6 +262,7 @@ namespace GammaCoop
         {
             try
             {
+                if (!e.Request.Uri.StartsWith("https://shots.gammacoop.example/", StringComparison.Ordinal)) return;   // the saves thumbnails have their own handler
                 string name = Uri.UnescapeDataString(new Uri(e.Request.Uri).AbsolutePath.TrimStart('/'));
                 string ext = Path.GetExtension(name).ToLowerInvariant();
                 string mime = ext == ".png" ? "image/png" : (ext == ".jpg" || ext == ".jpeg" ? "image/jpeg" : (ext == ".bmp" ? "image/bmp" : null));
@@ -256,6 +274,84 @@ namespace GammaCoop
             {
                 Log("Скриншоты: картинка не открылась: " + ex.Message);
                 try { e.Response = core.Environment.CreateWebResourceResponse(null, 500, "Error", ""); } catch (Exception) { }
+            }
+        }
+
+        void SaveThumbRequest(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            try
+            {
+                if (!e.Request.Uri.StartsWith(SavesBase, StringComparison.Ordinal)) return;   // the screenshots handler answers its own host
+                string file = Chars.ThumbPath(ThumbDir(), Uri.UnescapeDataString(new Uri(e.Request.Uri).AbsolutePath.TrimStart('/')));
+                if (file == null) { e.Response = core.Environment.CreateWebResourceResponse(null, 404, "Not Found", ""); return; }
+                e.Response = core.Environment.CreateWebResourceResponse(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), 200, "OK", "Content-Type: image/png");
+            }
+            catch (Exception ex)
+            {
+                Log("Сейвы: картинка не открылась: " + ex.Message);
+                try { e.Response = core.Environment.CreateWebResourceResponse(null, 500, "Error", ""); } catch (Exception) { }
+            }
+        }
+
+        // the page zoom = uiScaleCur (nothing happens while the page is not up yet; it is called again when it is)
+        void ApplyZoom(WinState st)
+        {
+            try
+            {
+                if (st.View == null || st.View.CoreWebView2 == null) return;
+                double z = uiScaleCur / 100.0;
+                if (Math.Abs(st.View.ZoomFactor - z) > 0.001) st.View.ZoomFactor = z;
+            }
+            catch (Exception e) { Log("Масштаб: " + e.Message); }
+        }
+
+        // a new scale from the slider (delay 0: written at once) or Ctrl + wheel (delay 1 s: the wheel makes many steps)
+        void SetUiScale(WinState st, int v, double delay)
+        {
+            uiScaleCur = NormUiScale(v);
+            uiScaleDirty = true;
+            uiScaleSaveAt = clock.Elapsed.TotalSeconds + delay;
+            uiScaleNextCheck = 0;
+            ApplyZoom(st);
+            UiScaleMirror();
+        }
+
+        // first: read the saved value as soon as the game folder is known; then: write a changed value (no folder -> only for this session)
+        void UiScaleTick(WinState st, double now)
+        {
+            if (uiScaleLoaded && !uiScaleDirty) return;
+            if (now < uiScaleNextCheck) return;
+            uiScaleNextCheck = now + 0.5;
+            string r = KnownRoot();
+            if (r == null)
+            {
+                if (uiScaleDirty && !uiScalePending)
+                {
+                    uiScalePending = true;
+                    Log("Масштаб " + uiScaleCur + " %: папки игры пока нет, только на этот запуск");
+                    SetMsg("Сохранится, когда будет папка игры", CMuted, 6);
+                    UiScaleMirror();
+                }
+                return;
+            }
+            if (!uiScaleLoaded)
+            {
+                uiScaleLoaded = true;
+                if (!uiScaleDirty)
+                {
+                    uiScaleCur = ReadUiScale(r);
+                    Log("Масштаб интерфейса: " + uiScaleCur + " %");
+                    ApplyZoom(st); UiScaleMirror();
+                    return;
+                }
+            }
+            if (uiScaleDirty && now >= uiScaleSaveAt)
+            {
+                string err = WriteUiScale(r, uiScaleCur);
+                uiScaleDirty = false; uiScalePending = false;
+                if (err != null) { Log("Масштаб: " + err); SetMsg(err, CBad, 9); }
+                else Log("Масштаб интерфейса сохранён: " + uiScaleCur + " %");
+                UiScaleMirror();
             }
         }
 
@@ -315,7 +411,8 @@ namespace GammaCoop
         void DoAction(WinState st, SWF.Form f, Dictionary<string, object> d)
         {
             string a = AStr(d, "a");
-            if (a == "ready") { st.Ready = true; st.LastJson = null; return; }
+            if (a == "ready") { st.Ready = true; st.LastJson = null; ApplyZoom(st); return; }
+            if (a == "uiScale") { int v = AInt(d, "v"); if (v >= 0) SetUiScale(st, v, 0); return; }
             if (a == "key")
             {
                 string k = AStr(d, "k");
@@ -392,6 +489,9 @@ namespace GammaCoop
             if (op == "wait") { st.SmokeWait = now + int.Parse(arg) / 1000.0; return; }
             if (op == "key" || op == "navkey") { Dictionary<string, object> d = Dict("a", "key", "k", arg, "shift", false); if (op == "navkey") d["nav"] = true; st.Actions.Add(d); }
             else if (op == "menu" || op == "select") st.Actions.Add(Dict("a", op, "i", int.Parse(arg)));
+            else if (op == "size") { string[] wh = arg.Split(','); f.ClientSize = new Size(int.Parse(wh[0]), int.Parse(wh[1])); }   // test hook: the window size (not below the minimum)
+            else if (op == "uiscale") st.Actions.Add(Dict("a", "uiScale", "v", int.Parse(arg)));   // the scale slider
+            else if (op == "scroll") { st.View.CoreWebView2.ExecuteScriptAsync("var c=document.getElementById('content');if(c)c.scrollTop=" + int.Parse(arg)); }   // scroll the page area (px)
             else if (op == "edit") st.Actions.Add(Dict("a", "edit", "text", arg));
             else if (op == "editCancel" || op == "paste") st.Actions.Add(Dict("a", op));
             else if (op == "checksok")   // the checks of a real machine (no admin rights here): all green, like the headless simulation

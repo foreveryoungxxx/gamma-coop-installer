@@ -784,6 +784,22 @@ namespace GammaCoop
             }
         }
 
+        // GAMMA Coop\role.txt: one word, "host" or "friend" (the last action wins). Written "host" by Build, "friend" when a build of another PC is loaded;
+        // the window settings switch writes the same file. The launcher's SyncNet.IsHost reads it.
+        public static string RoleFile(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\role.txt"); }
+
+        // after a build was saved: this PC is the host and plays the profile it shares
+        static void MarkHost(string root, string profile, Action<string> log)
+        {
+            try
+            {
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(RoleFile(root)));
+                File.WriteAllText(RoleFile(root), "host", new UTF8Encoding(false));
+                File.WriteAllText(PlayProfileFile(root), profile, new UTF8Encoding(false));
+            }
+            catch (Exception e) { log("role.txt / play_profile.txt не записаны: " + e.Message); }
+        }
+
         public static string PlayProfileFile(string root) { return System.IO.Path.Combine(root, @"GAMMA Coop\play_profile.txt"); }
 
         // the host's text configs of stock mods ("configs/<mod>/<path>"): only files that differ are replaced (old ones go to the backup folder).
@@ -1441,6 +1457,9 @@ namespace GammaCoop
             string f = InstalledJson(root);
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(f));
             File.WriteAllText(f, Ser().Serialize(d), new UTF8Encoding(false));
+            // a build made on another PC was loaded: this PC is a friend now
+            if (pk != null && !string.IsNullOrEmpty(pk.Source) && !string.Equals(pk.Source, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
+                try { File.WriteAllText(RoleFile(root), "friend", new UTF8Encoding(false)); } catch (Exception) { }
         }
 
         public static void MakeShortcut(string lnkPath, string target, string workDir) { MakeShortcut(lnkPath, target, workDir, target); }
@@ -1975,7 +1994,7 @@ namespace GammaCoop
                     string appHash = null;
                     if (appDir != null)
                     {
-                        // not in "files" and not in buildId: older installers ignore it, and an app-only change is not a new build
+                        // not in "files": older installers ignore it. It does go into buildId (below), so an app-only change is a new build for the friends
                         List<string[]> af = AppFiles(appDir);
                         long ab = 0;
                         foreach (string[] f in af)
@@ -1990,6 +2009,9 @@ namespace GammaCoop
                     }
                     string buildId;
                     using (SHA256 h = SHA256.Create()) buildId = Hex(h.ComputeHash(new UTF8Encoding(false).GetBytes(string.Join("\n", idLines.ToArray())))).Substring(0, 12);
+                    // app changed (the host self-updated) -> new id, so friends pull the build again; appDir == null keeps the plain files id
+                    if (appHash != null)
+                        using (SHA1 h1 = SHA1.Create()) buildId = Hex(h1.ComputeHash(new UTF8Encoding(false).GetBytes(buildId + appHash))).Substring(0, 12);
 
                     Dictionary<string, object> man = new Dictionary<string, object>();
                     man["format"] = 3;
@@ -2036,6 +2058,7 @@ namespace GammaCoop
                 SaveHashCache(cachePath, cacheNew);
                 if (File.Exists(outZip)) Safety.DeleteFile(outDir, outZip, false);
                 File.Move(tmp, outZip);
+                MarkHost(hostRoot, profile, log);
             }
             catch (Exception)
             {

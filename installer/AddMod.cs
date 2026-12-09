@@ -583,7 +583,8 @@ namespace GammaCoop
             p.Keys = "[Enter] Открыть Mod Organizer   [F] Показать архив   [Esc] Назад";
             p.OnEnter = delegate (int i)
             {
-                if (Mover.Running(am.Root).Count > 0) { SetMsg("Mod Organizer или игра уже запущены — они открыты", CWarn, 5); return; }
+                List<string> runNow = Mover.Running(am.Root);
+                if (runNow.Count > 0) { SetMsg("Уже запущено: " + string.Join(", ", runNow.ToArray()), CWarn, 6); return; }
                 string exe = Path.Combine(am.Root, @"GAMMA\ModOrganizer.exe");
                 if (!simulate && !File.Exists(exe)) { SetMsg("Нет GAMMA\\ModOrganizer.exe — сначала установи игру ([1])", CWarn, 6); return; }
                 OpenForUser(exe);

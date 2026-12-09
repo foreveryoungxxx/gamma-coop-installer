@@ -97,6 +97,12 @@ const pendingPage = () => page('pending', 'ОБНОВЛЕНИЕ НЕ ЗАКОН�
 const errorPage = () => page('error', 'Файл сборки не открывается', { sub: 'Ничего не поменялось',
   lines: [L('C:\\Users\\Player\\Downloads\\build.zip — это не файл сборки или он повреждён.', 'bad'), L('', 'text'), L('Ничего не изменено.')], keys: [K('Enter', 'В меню', { primary: true })] });
 const infoPage = () => page('info', 'КЛАВИШИ СОХРАНЕНЫ', { sub: 'Готово', lines: [L('Клавиши записаны в файлы игры. Старые версии лежат в резерве (GAMMA Coop\\backup).', 'ok')], keys: [K('Enter', 'В меню', { primary: true })] });
+const reinstallConfirmPage = () => page('info', 'ИГРА УЖЕ УСТАНОВЛЕНА', { sub: 'Переустановка не нужна, чтобы играть',
+  lines: [L('Игра уже установлена в ' + ROOT + '. Переустановка заново проверит все ~437 модов на ModDB (долго, ModDB может временно ограничить). Для игры просто нажми «Запустить G.A.M.M.A.». Всё равно переустановить?', 'warn')],
+  keys: [K('Enter', 'Не переустанавливать', { primary: true }), K('F5', 'Запустить G.A.M.M.A.'), K('Y', 'Всё равно переустановить')] });
+const stuckLoadPage = () => page('info', 'УСТАНОВКА НЕ ЗАКОНЧЕНА', { sub: 'Загрузить сборку всё равно?',
+  lines: [L('Установка не закончена: не прошла проверка файлов Anomaly. Загрузка сборки сама вернёт bin и gamedata и проверит их.', 'warn')],
+  keys: [K('Enter', 'Загрузить сборку всё равно', { primary: true }), K('1', 'Сначала доустановить'), K('Esc', 'Назад')] });
 const gfxSavedPage = () => page('info', 'ГРАФИКА СОХРАНЕНА', { sub: 'Готово', lines: [L('Настройки графики записаны в файлы игры.', 'ok')], keys: [K('Enter', 'В меню', { primary: true })] });
 const unknownPage = () => page('mystery', 'НОВЫЙ ЭКРАН', { sub: 'Такого вида в макете нет — рисуется общим шаблоном',
   lines: [L('Этот экран ещё не получил своего оформления.', 'muted'), L('', 'text'), L('Но заголовок, строки с цветами, список и кнопки работают.', 'text'), L('C:\\Users\\Player\\Downloads', 'accent'), L('Предупреждение в тоне warn.', 'warn')],
@@ -127,6 +133,26 @@ const logsPage = (sel, empty) => {
     data: empty ? { items: [], view: null } : { items, view: { name: v.name, path: v.path, group: v.group, size: v.size, text: logText(sel), truncated: sel === 0 } },
     keys: [K('Esc', 'Назад'), K('C', 'Копировать'), K('O', 'Открыть папку'), K('Enter', 'Открыть', { primary: true })] });
 };
+/* my characters (alpha 4) */
+const CHARS = [
+  { name: 'katana_psych', unnamed: false, count: '5 сейвов', last: '09.12.2026 21:25', partners: 'foreveryoung', saves: [['Быстрое 5', '09.12.2026 21:25', 'foreveryoung'], ['Быстрое 4', '09.12.2026 19:30', 'foreveryoung'], ['Автосохранение', '09.12.2026 18:40', ''], ['Сон', '08.12.2026 22:10', 'foreveryoung и ещё 1'], ['Временное (DAO)', '07.12.2026 12:00', '']] },
+  { name: 'Волк', unnamed: false, count: '2 сейва', last: '09.12.2026 20:30', partners: 'Лис и ещё 1', saves: [['Автосохранение', '09.12.2026 20:30', 'Лис и ещё 1'], ['Быстрое', '08.12.2026 15:00', '']] },
+  { name: 'Тихий', unnamed: false, count: '1 сейв', last: '08.12.2026 09:15', partners: '', saves: [['У костра', '08.12.2026 09:15', '']] },
+  { name: 'Без имени', unnamed: true, count: '2 сейва', last: '06.12.2026 23:50', partners: '', saves: [['111', '06.12.2026 23:50', ''], ['dooxoti', '05.12.2026 17:05', '']] },
+];
+const CH_HINT = 'Сейвы общие для всех профилей Mod Organizer', CH_FRIEND = 'В коопе мир и сейвы хранятся у хоста — здесь только твои одиночные сейвы';
+const CH_MSG = { nogame: 'Сначала установи игру', empty: 'Сейвов пока нет — они появятся после первой игры', loading: 'Читаю сейвы…' };
+const charsPage = (o) => {
+  o = Object.assign({ sel: 0, open: null, state: 'list', friend: false }, o || {});
+  const list = o.state === 'list';
+  const cl = list ? CHARS.map((c, i) => ({ name: c.name, unnamed: c.unnamed, count: c.count, last: c.last, partners: c.partners, thumb: i === 3 ? null : svgThumb(i + 3, c.name), open: o.open === c.name, saves: c.saves.map(x => ({ kind: x[0], when: x[1], partners: x[2] })) })) : [];
+  return page('chars', 'МОИ ПЕРСОНАЖИ', { sub: 'Сейвы из папки игры', sel: o.sel, items: list ? CHARS.map(c => c.name + '  ·  ' + c.count + '  ·  ' + c.last) : null,
+    lines: [L(CH_HINT, 'muted')].concat(o.friend ? [L(CH_FRIEND, 'warn')] : [], list ? [] : [L(CH_MSG[o.state])]),
+    data: { state: o.state, msg: list ? null : CH_MSG[o.state], hint: CH_HINT, friend: o.friend, friendHint: CH_FRIEND, dir: ROOT + '\\ANOMALY\\appdata\\savedgames', chars: cl },
+    keys: list ? [K('Esc', 'Назад'), K('O', 'Открыть папку'), K('B', 'Резервная копия'), K('Del', 'Удалить…', { danger: true }), K('R', 'Обновить'), K('Enter', 'Сейвы', { primary: true })]
+      : (o.state === 'nogame' ? [K('Esc', 'Назад')] : [K('Esc', 'Назад'), K('R', 'Обновить')]) });
+};
+const charsDelText = 'Удалить персонажа «katana_psych»: 5 сейвов (14 файлов)? Сначала сделаю резервную копию, потом файлы уйдут в Корзину.';
 /* add a mod (features C) */
 const AM_ARCH = [['Weapon Pack v2.1.zip', '38,4 МБ', '09.12.2026 21:14', 'zip'], ['Better Trade.zip', '412 КБ', '09.12.2026 18:02', 'zip'], ['Outfits Retexture 1.4.7z', '210,7 МБ', '08.12.2026 22:40', '7z'], ['HUD tweaks.rar', '3,1 МБ', '05.12.2026 11:20', 'rar']];
 const amPick = empty => page('addModPick', 'ДОБАВИТЬ МОД', { sub: 'Архив мода: из «Загрузок» или свой файл', sel: 0,
@@ -164,13 +190,13 @@ const CONF = [cf(1, 'Gunslinger Guns', 'файлы отличаются', 12, 'g
   cf(2, 'Weapon Animations Pack', 'файлы отличаются', 40, 'gamedata/anims/weapons/ak74.anm', 'update'), cf(3, 'Russian Voice Pack', 'нет мода', 80, 'gamedata/sounds/npc/rus/voice1.ogg', 'update'), cf(4, 'HD Textures Mix', 'мод выключен', 300, 'gamedata/textures/wpn/wpn_ak74.dds', 'update')];
 const TM = (id, nick, o) => Object.assign({ id, nick, pending: false, isHost: false, online: true, status: 'idle', statusText: 'в меню', app: 'Alpha 3', build: '3fa91c07', counts: [0, 0, 0, 0], key: id }, o || {});
 const teamLite = (d, role, team, me) => ({ role, nick: 'Stalker', app: 'Alpha 3', team, inviteCodes: [], members: [], me: Object.assign({ state: 'none', host: '' }, me || {}), update: { state: 'none', text: '', frac: 0, zip: '' }, offline: false, why: '' });
-const TEAM_BASE = { mode: 'host', why: '', role: 'host', nick: 'Stalker', app: 'Alpha 3', team: 'Инвиктус', codes: ['26.10.20.30', '192.168.1.5'], members: [], sel: 0, conflicts: [], conflictTotal: 0, owner: '', ownerHost: false,
+const TEAM_BASE = { mode: 'host', why: '', role: 'host', nick: 'Stalker', nickSource: 'xrrazom', app: 'Alpha 3', team: 'Инвиктус', codes: ['26.10.20.30', '192.168.1.5'], members: [], sel: 0, conflicts: [], conflictTotal: 0, owner: '', ownerHost: false,
   me: { state: 'none', host: '', hostNick: '', team: '', checking: false, checked: '', error: '', reported: false }, update: { state: 'none', text: '', frac: 0 }, primary: '', canRebuild: false };
 function teamSnap(data, keys, sel, lite, line) {
   const d = Object.assign({}, TEAM_BASE, data);
   return pageSnap(page('team', 'КОМАНДА', { sub: 'Друзья, их моды и конфликты', sel: sel || 0, lines: [L(line || 'Команда')], items: d.members.length ? d.members.map(m => m.nick) : null, data: d, keys }), { team: lite || teamLite(d, d.role, d.team) });
 }
-const teamMembersHost = () => [TM('m2', 'Новичок', { pending: true, online: false, statusText: 'ждёт ответа', app: '', build: '' }), TM('host', 'Stalker', { isHost: true, counts: [1, 0, 0, 0] }), TM('m1', 'Бродяга', { status: 'game', statusText: 'в игре', counts: [2, 1, 1, 1] }), TM('m3', 'Сид', { online: false, statusText: 'не в сети', counts: [0, 0, 0, 0], build: '9c1de2a4' })];
+const teamMembersHost = () => [TM('m2', 'Новичок', { pending: true, online: false, statusText: 'ждёт ответа', app: '', build: '' }), TM('host', 'Stalker', { isHost: true, counts: [1, 0, 0, 0], detail: { place: 'Бар', faction: 'Долг', hp: 76, tone: 'ok', invictus: true } }), TM('m1', 'Бродяга', { status: 'game', statusText: 'в игре', counts: [2, 1, 1, 1], detail: { place: 'Затон', faction: 'Свобода', hp: 24, tone: 'bad', invictus: false } }), TM('m3', 'Сид', { online: false, statusText: 'не в сети', counts: [0, 0, 0, 0], build: '9c1de2a4', detail: { place: 'l05_bar', faction: '', hp: 55, tone: 'warn', invictus: false } })];
 const teamHost = (selIdx) => {
   const ms = teamMembersHost(), s = ms[selIdx];
   const conf = selIdx === 2 ? CONF : (selIdx === 1 ? [cf(1, 'GAMMA Coop - Silent Inspect Voice', 'файлы отличаются', 2, 'gamedata/scripts/gc_voice.script', 'rebuild')] : []);
@@ -180,27 +206,30 @@ const teamHost = (selIdx) => {
   return teamSnap({ members: ms, sel: selIdx, conflicts: conf, conflictTotal: conf.length, owner: s.nick, ownerHost: !!s.isHost, primary: s.pending ? 'Y' : (s.isHost ? '3' : '') }, ks, selIdx, lite);
 };
 const teamLiteHost = () => { const l = teamLite({}, 'host', 'Инвиктус'); l.members = [{ id: 'host', online: true, state: 'member' }, { id: 'm1', online: true, state: 'member' }, { id: 'm2', online: false, state: 'pending' }]; return l; };
-const FR_BASE = { mode: 'friendNone', role: 'friend', team: '' };
+const FR_BASE = { mode: 'friendNone', role: 'friend', team: '', nickSource: 'windows' };
 const teamFriend = (mode, me, o) => teamSnap(Object.assign({}, FR_BASE, { mode, me: Object.assign({ state: 'none', host: '', hostNick: '', team: '', checking: false, checked: '', error: '', reported: false }, me) }, o || {}),
   mode === 'friendNone' ? [K('Esc', 'Назад'), K('Enter', 'Вступить в команду', { primary: true })] : (mode === 'friendMember' ? [K('Esc', 'Назад'), K('L', 'Выйти из команды'), K('C', 'Проверить снова'), K('U', 'Обновиться с хоста', { primary: true })] : [K('Esc', 'Назад'), K('L', 'Выйти')]), 0,
   teamLite({}, 'friend', '', Object.assign({ state: 'none' }, me)));
-const rosterFr = () => [TM('r0', 'Игорь', { isHost: true }), TM('r1', 'Stalker', { counts: [1, 1, 0, 1] }), TM('r2', 'Сид', { online: false, statusText: 'не в сети' })];
+const rosterFr = () => [TM('r0', 'Игорь', { isHost: true, detail: { place: 'Янтарь', faction: 'Учёные', hp: 100, tone: 'ok', invictus: true } }), TM('r1', 'Stalker', { counts: [1, 1, 0, 1], detail: { place: 'Тёмная долина', faction: '', hp: -1, tone: 'ok', invictus: false } }), TM('r2', 'Сид', { online: false, statusText: 'не в сети' })];
 const teamFriendMember = (checking, upd) => teamFriend('friendMember', { state: 'member', host: '26.10.20.30', hostNick: 'Игорь', team: 'Инвиктус', checking, reported: !checking }, { team: 'Инвиктус', members: rosterFr(), conflicts: checking ? [] : CONF.slice(0, 3), conflictTotal: checking ? 0 : 3, update: upd || { state: 'none', text: '', frac: 0 } });
 function achData(reset) {
   const G = ['Лаунчер', 'Деньги', 'Зона', 'Долг'], groups = [], items = [];
-  G.forEach((g, gi) => { let done = 0; for (let k = 0; k < 6; k++) { const un = !reset && (k + gi) % 3 === 0, secret = k === 5, goal = [1, 10, 100, 5][(k + gi) % 4]; if (un) done++;
-    items.push({ id: gi + '_' + k, group: 'g' + gi, title: 'Достижение ' + (gi * 6 + k + 1), desc: 'Описание цели номер ' + (k + 1), secret, unlocked: un, when: un ? '0' + (k + 1) + '.12.2026' : '', value: reset ? 0 : (un ? goal : Math.floor(goal / 3)), goal }); }
-    groups.push({ id: 'g' + gi, title: g, done, total: 6 }); });
-  return { mode: 'ok', why: '', groups, items, done: items.filter(i => i.unlocked).length, total: items.length };
+  const IC = ['loner', 'veteran', 'tourist', 'hunter', 'kidala', 'patron', 'nanny', 'charter', 'prepay', 'collector', 'brothers', 'obshchak'];
+  G.forEach((g, gi) => { let done = 0; for (let k = 0; k < 6; k++) { const un = !reset && (k + gi) % 3 === 0, secret = k === 5, goal = [1, 10, 100, 5][(k + gi) % 4]; if (un && !secret) done++;
+    const icon = k <= 2 ? 'ach/' + IC[(gi * 3 + k) % IC.length] + '.png' : (k === 4 ? 'ach/no_such_file.png' : '');   // k=3 no icon, k=4 a file that is missing (fallback), k=5 secret
+    items.push({ id: gi + '_' + k, group: 'g' + gi, title: 'Достижение ' + (gi * 6 + k + 1) + (gi === 1 && k === 2 ? ' с очень длинным названием, которое переносится на несколько строк' : ''), desc: secret && !un ? '' : 'Описание цели номер ' + (k + 1), secret, unlocked: un, icon: secret && !un ? '' : icon, when: un ? '0' + (k + 1) + '.12.2026' : '', value: reset ? 0 : (un ? goal : Math.floor(goal / 3)), goal }); }
+    groups.push({ id: 'g' + gi, title: g, done, total: 5 }); });
+  const sv = items.filter(i => i.secret);
+  return { mode: 'ok', why: '', groups, items, done: items.filter(i => i.unlocked).length, total: items.length, secret: { done: sv.filter(i => i.unlocked).length, total: sv.length } };
 }
 const achSnap = (d) => pageSnap(page('achievements', 'ДОСТИЖЕНИЯ', { sub: 'Прогресс, как в Steam', lines: [L('Открыто ' + d.done + ' из ' + d.total)], items: d.items ? d.items.map(i => i.title) : null, data: d, keys: d.mode === 'ok' ? [K('Esc', 'Назад'), K('Del', 'Сбросить прогресс', { danger: true })] : [K('Esc', 'Назад')] }));
 const confirmSnap = (title, text, yes, nav) => pageSnap(page('confirm', title, { sub: 'Подтверди', lines: [L(text)], data: { nav, yes, text }, keys: [K('Esc', 'Отмена'), K('Enter', yes, { primary: true })] }));
 const NEW_ROOT = 'E:\\GAMES\\STALKER_GAMMA';
 const settingsPage = () => page('settings', 'НАСТРОЙКИ', { sub: 'Папки игры, ник для команды, переезд', sel: 0,
   lines: [L('Общие настройки: папки игры, ник для команды и переезд на другую папку или диск.', 'muted'), L('', 'text')],
-  items: ['Папка игры: ' + ROOT, 'G.A.M.M.A. (Mod Organizer): ' + ROOT + '\\GAMMA', 'Anomaly: ' + ROOT + '\\ANOMALY', 'Ник для команды: ' + M.nick, 'Переехать с G.A.M.M.A. в другую папку…', 'Установщик: Alpha 3 → вышла Alpha 4 — [U] обновить', 'Запуск игры: Сразу в игру', 'Рендер при запуске: Авто (DX11-AVX, иначе DX11)'],
-  data: { root: ROOT, gamma: ROOT + '\\GAMMA', anomaly: ROOT + '\\ANOMALY', nick: M.nick, installer: M.upd || { mode: 'solo', current: 'Alpha 3', latest: 'Alpha 4', newer: true, error: '' }, startMode: M.startMode || 'game', renderer: M.renderer || '', rendererLabel: M.renderer || 'Авто (DX11-AVX, иначе DX11)', renderers: RENDERERS },
-  keys: [K('Esc', 'Назад'), K('Enter', 'Выбрать', { primary: true }), K('E', 'Ник'), K('M', 'Переехать'), K('U', 'Проверить обновления'), K('S', 'Режим запуска'), K('R', 'Рендер')] });
+  items: ['Папка игры: ' + ROOT, 'G.A.M.M.A. (Mod Organizer): ' + ROOT + '\\GAMMA', 'Anomaly: ' + ROOT + '\\ANOMALY', 'Ник для команды: ' + M.nick, 'Переехать с G.A.M.M.A. в другую папку…', 'Установщик: Alpha 3 → вышла Alpha 4 — [U] обновить', 'Запуск игры: Сразу в игру', 'Рендер при запуске: Авто (DX11-AVX, иначе DX11)', 'Роль этого ПК: ' + (M.noGame ? 'Сначала установи игру' : M.role === 'host' ? 'Хост' : M.role === 'friend' ? 'Друг' : 'не задана — определяется сама')],
+  data: { role: M.role || '', roleOk: !M.noGame, root: ROOT, gamma: ROOT + '\\GAMMA', anomaly: ROOT + '\\ANOMALY', nick: M.nick, installer: M.upd || { mode: 'solo', current: 'Alpha 3', latest: 'Alpha 4', newer: true, error: '' }, startMode: M.startMode || 'game', uiScale: M.uiScale || 100, uiScalePending: !!M.uiScalePending, renderer: M.renderer || '', rendererLabel: M.renderer || 'Авто (DX11-AVX, иначе DX11)', renderers: RENDERERS },
+  keys: [K('Esc', 'Назад'), K('Enter', 'Выбрать', { primary: true }), K('E', 'Ник'), K('M', 'Переехать'), K('U', 'Проверить обновления'), K('S', 'Режим запуска'), K('R', 'Рендер'), K('H', 'Хост'), K('F', 'Друг')] });
 const mvLine = (tone, text) => ({ tone, text });
 const moveCheckPage = (bad, sameDrive) => {
   const lines = bad
@@ -434,7 +463,7 @@ function progSnap() {
     stats: [{ l: 'скачано', v: gb + ' ГБ' }].concat(pm.phase === 'running' ? [{ l: 'скорость', v: '12.3 МБ/с' }, f < 0.03 ? { l: 'осталось', v: 'считаю…' } : { l: 'осталось', v: eta.replace('~осталось ', '~') }] : []), net: 'сеть: напрямую · сон ПК запрещён', log: 'лог: gamma_coop_20261208-1405.log',
     overlay: ok, confirmText: mode === 'install' ? 'Остановить? Потом можно продолжить с места.' : 'Остановить? Изменённые моды будут возвращены как были.',
     wait: { left: String(Math.floor(wl / 60)).padStart(2, '0') + ':' + String(wl % 60).padStart(2, '0'), frac: 1 - wl / (65 * 60) },
-    error: 'GitHub: не удалось скачать Stalker_GAMMA (HTTP 503)\nПроверь интернет или включи VPN и нажми «Повторить с места».\nПрогресс сохранён — установка продолжится с этого места.',
+    error: M.progErr || 'GitHub: не удалось скачать Stalker_GAMMA (HTTP 503)\nПроверь интернет или включи VPN и нажми «Повторить с места».\nПрогресс сохранён — установка продолжится с этого места.',
     done: { title: mode === 'install' ? 'Готово. G.A.M.M.A. 0.9.5 стоит в ' + ROOT + '.' : (mode === 'load' ? 'Готово. Сборка применена.' : 'Готово. Кооп починен.'), lines: doneLines },
     logLines: ['14:05:11.201  Старт: ' + mode, '14:05:11.480  Папка: ' + ROOT, '14:05:12.002  Проверки: ok', '14:05:14.918  Репозитории G.A.M.M.A.: Stalker_GAMMA, gamma_large_files_v2', '14:05:20.044  Мод 312- Gunslinger Guns for Anomaly: загрузка',
       '14:05:31.775  Мод 312- Gunslinger Guns for Anomaly: распаковка', '14:05:44.310  Мод G.A.M.M.A. UI: загрузка', '14:05:51.006  Мод G.A.M.M.A. UI: копирование', '14:06:02.553  Мод Beef\'s NVG: загрузка',
@@ -478,7 +507,11 @@ const F = {
   homeRadminNone: () => homeSnap({ app: Object.assign(base().app, { radmin: { state: 'none', ip: '', gui: false } }) }),
   homeRadminNoGui: () => homeSnap({ app: Object.assign(base().app, { radmin: { state: 'on', ip: '26.10.20.30', gui: false } }) }),
   settings: () => pageSnap(settingsPage()),
+  settingsScale: () => { M.uiScale = 130; M.uiScalePending = true; const s = pageSnap(settingsPage()); M.uiScale = null; M.uiScalePending = false; return s; },
   settingsFriend: () => { M.upd = { mode: 'friend', current: 'Alpha 3', latest: '', newer: false, error: '' }; const s = pageSnap(settingsPage()); M.upd = null; return s; },
+  settingsRoleHost: () => { M.role = 'host'; const s = pageSnap(settingsPage()); M.role = null; return s; },
+  settingsRoleFriend: () => { M.role = 'friend'; const s = pageSnap(settingsPage()); M.role = null; return s; },
+  settingsNoGame: () => { M.noGame = true; const s = pageSnap(settingsPage()); M.noGame = false; return s; },
   settingsMo2: () => { M.startMode = 'mo2'; M.renderer = 'Anomaly (DX11)'; const s = pageSnap(settingsPage()); M.startMode = null; M.renderer = null; return s; },
   rendererPick: () => pageSnap(page('rendererPick', 'РЕНДЕР ПРИ ЗАПУСКЕ', { sub: 'Каким запуском открывать игру', sel: 2, lines: [L('Каким запуском Anomaly открывать игру. «Авто» — DX11-AVX, а если его нет, то DX11.', 'muted')], items: ['Авто (DX11-AVX, иначе DX11)'].concat(RENDERERS), data: { current: 'Anomaly (DX11)', auto: 'Авто', renderers: RENDERERS }, keys: [K('Esc', 'Назад'), K('Enter', 'Выбрать', { primary: true })] })),
   teamHostNoTeam: () => teamSnap({ mode: 'hostNoTeam', team: '' }, [K('Esc', 'Назад'), K('Enter', 'Создать команду', { primary: true }), K('E', 'Изменить ник')], 0, teamLite({}, 'host', '')),
@@ -500,6 +533,11 @@ const F = {
   moveDone: () => pageSnap(moveDonePage()),
   shots: () => pageSnap(shotsPage(false)), shotsEmpty: () => pageSnap(shotsPage(true)),
   logs: () => pageSnap(logsPage(0, false)), logsEmpty: () => pageSnap(logsPage(0, true)),
+  chars: () => { M.chars = { sel: 0, open: null, friend: false }; return pageSnap(charsPage(M.chars)); },
+  charsOpen: () => { M.chars = { sel: 0, open: 'katana_psych', friend: false }; return pageSnap(charsPage(M.chars)); },
+  charsFriend: () => { M.chars = { sel: 1, open: null, friend: true }; return pageSnap(charsPage(M.chars)); },
+  charsEmpty: () => pageSnap(charsPage({ state: 'empty' })), charsNoGame: () => pageSnap(charsPage({ state: 'nogame' })),
+  charsConfirm: () => confirmSnap('УДАЛИТЬ ПЕРСОНАЖА', charsDelText, 'Удалить', 'chars'),
   playProfile: () => pageSnap(playProfilePage()),
   addModPick: () => pageSnap(amPick(false)), addModPickEmpty: () => pageSnap(amPick(true)), addModChoose: () => pageSnap(amChoose()), addModConfirm: () => pageSnap(amConfirm(false)), addModConfirmReplace: () => pageSnap(amConfirm(true)),
   addModExists: () => pageSnap(amExists()), addModFomod: () => pageSnap(amFomod()), addModDoneHost: () => pageSnap(amDone(true)), addModDoneFriend: () => pageSnap(amDone(false)),
@@ -545,6 +583,8 @@ const F = {
   repairHelper: () => pageSnap(helperPage(false)), repairHelperEmpty: () => pageSnap(helperPage(true)), repairBuildConfirm: () => pageSnap(repairBuildConfirmPage()), repairDone: () => pageSnap(repairDonePage()),
   repairModsEdit: () => { M.editCtx = modsCtx(); return pageSnap(helperPage(true), { edit: editSpec('МОДЫ ДЛЯ ПОЧИНКИ', 'Названия модов точно как в GAMMA\\mods, через точку с запятой ;', 'Моды:', null) }); },
   basePlan: () => pageSnap(basePlanPage()), basePlanWarn: () => pageSnap(basePlanWarn()), baseDone: () => pageSnap(baseDonePage()),
+  reinstallConfirm: () => pageSnap(reinstallConfirmPage()), stuckLoad: () => pageSnap(stuckLoadPage()),
+  progModdbLimit: () => { M.progErr = 'ModDB временно ограничил загрузки (слишком много запросов). Ничего не сломалось, прогресс сохранён. Подожди примерно 59 мин и нажми «Повторить с места» — продолжит с места.'; return fixProgress('install', { f: 0.38, phase: 'failed', overlay: 'failed' })(); },
   error: () => pageSnap(errorPage()), info: () => pageSnap(infoPage()), gfxSaved: () => pageSnap(gfxSavedPage()), unknownKind: () => pageSnap(unknownPage()),
 };
 const GROUPS = [
@@ -561,12 +601,13 @@ const GROUPS = [
     ['progConfirmStop', 'Остановить? (установка)'], ['progConfirmStopUpd', 'Остановить? (обновление)'], ['progRollback', 'Откат обновления'], ['progLog', 'Лог']]],
   ['Клавиши / Графика / Вылеты', [['keys', 'Клавиши'], ['keysNoHost', 'Клавиши без хоста'], ['keysOnlyConf', 'Только конфликты'], ['keysCapture', 'Ждём клавишу'], ['keysSave', 'Сохранить?'], ['keysTake', 'Взять клавиши хоста?'],
     ['gfx', 'Графика'], ['gfxPreset', 'Графика: пресет Средний'], ['gfxModal', 'Графика: несохранённое'], ['crashes', 'Вылеты'], ['crashesEmpty', 'Вылетов нет'], ['shots', 'Скриншоты'], ['shotsEmpty', 'Скриншотов нет'], ['logs', 'Логи'], ['logsEmpty', 'Логов нет']]],
+  ['Мои персонажи', [['chars', 'Список'], ['charsOpen', 'Развёрнутый персонаж'], ['charsFriend', 'Подсказка для друга'], ['charsEmpty', 'Сейвов нет'], ['charsNoGame', 'Игры нет'], ['charsConfirm', 'Удалить персонажа?']]],
   ['Команда и достижения', [['teamHostNoTeam', 'Хост: команды нет'], ['teamHostPending', 'Хост: заявка ждёт'], ['teamHostSelf', 'Хост: его конфликты'], ['teamHostMember', 'Хост: конфликты друга'], ['teamFriendNone', 'Друг: не в команде'], ['teamFriendRejected', 'Друг: отклонили'], ['teamFriendNoTeamHost', 'Друг: у хоста нет команды'], ['teamFriendPending', 'Друг: ждём хоста'], ['teamFriendLost', 'Друг: хост недоступен'], ['teamFriendChecking', 'Друг: проверяю моды'], ['teamFriendMember', 'Друг: в команде, конфликты'], ['teamFriendUpdating', 'Друг: обновляюсь с хоста'], ['teamOffline', 'Лаунчер не отвечает'], ['teamConfirm', 'Подтверждение (роспуск)'], ['achievements', 'Достижения'], ['achievementsOffline', 'Достижения: офлайн'], ['achConfirm', 'Сброс прогресса']]],
-  ['Обновление и запуск', [['homeUpdate', 'Главная: вышла новая версия'], ['homeTeamOffline', 'Главная: лаунчер не запущен'], ['selfUpdate', 'Обновить установщик?'], ['selfUpdateJob', 'Обновляю…'], ['settingsFriend', 'Настройки: друг'], ['settingsMo2', 'Настройки: Mod Organizer + рендер'], ['rendererPick', 'Выбор рендера']]],
-  ['Настройки и переезд', [['settings', 'Общие настройки'], ['moveCheckBad', 'Проверка: есть красные пункты'], ['moveCheckSame', 'Проверка: тот же диск'], ['moveCheckCopy', 'Проверка: другой диск'], ['moveProgress', 'Переезд: копирование'], ['moveProgressRename', 'Переезд: переименование'],
+  ['Обновление и запуск', [['homeUpdate', 'Главная: вышла новая версия'], ['homeTeamOffline', 'Главная: лаунчер не запущен'], ['selfUpdate', 'Обновить установщик?'], ['selfUpdateJob', 'Обновляю…'], ['settingsFriend', 'Настройки: друг'], ['settingsScale', 'Настройки: масштаб 130 %'], ['settingsMo2', 'Настройки: Mod Organizer + рендер'], ['rendererPick', 'Выбор рендера']]],
+  ['Настройки и переезд', [['settings', 'Общие настройки (роль не задана)'], ['settingsRoleHost', 'Настройки: роль «Хост»'], ['settingsRoleFriend', 'Настройки: роль «Друг»'], ['settingsNoGame', 'Настройки: игры нет'], ['moveCheckBad', 'Проверка: есть красные пункты'], ['moveCheckSame', 'Проверка: тот же диск'], ['moveCheckCopy', 'Проверка: другой диск'], ['moveProgress', 'Переезд: копирование'], ['moveProgressRename', 'Переезд: переименование'],
     ['movePending', 'Не закончен: копирование'], ['movePendingFinish', 'Не закончен: осталось удалить старую'], ['movePendingConfirm', 'Не закончен: подтвердить отмену'], ['moveDone', 'Игра переехала']]],
   ['Для хоста', [['repairHelper', 'Отчёты друзей'], ['repairHelperEmpty', 'Отчётов нет'], ['repairModsEdit', 'Выбрать моды сам'], ['repairBuildConfirm', 'Собрать файл починки'], ['repairDone', 'Файл починки готов'], ['basePlan', 'База G.A.M.M.A.: план'], ['basePlanWarn', 'База G.A.M.M.A.: часть пропущена'], ['baseDone', 'Файл базы готов']]],
-  ['Служебные', [['error', 'Ошибка'], ['info', 'Сообщение'], ['gfxSaved', 'Графика сохранена'], ['unknownKind', 'Неизвестный вид (общий шаблон)']]],
+  ['Служебные', [['reinstallConfirm', 'Переустановка: игра уже стоит'], ['stuckLoad', 'Загрузка поверх незаконченной установки'], ['progModdbLimit', 'Ошибка: ModDB ограничил загрузки'], ['error', 'Ошибка'], ['info', 'Сообщение'], ['gfxSaved', 'Графика сохранена'], ['unknownKind', 'Неизвестный вид (общий шаблон)']]],
 ];
 
 /* ---------- engine ---------- */
@@ -577,7 +618,7 @@ function push() {
   window.GC.receive({ t: 'state', s: clone(M.cur) });
 }
 function go(name) {
-  clearTimers(); M.editCtx = null; M.name = name;
+  clearTimers(); M.editCtx = null; M.name = name; if (name !== 'progModdbLimit') M.progErr = null;
   M.cur = F[name]();
   push();
 }
@@ -627,7 +668,7 @@ function menu(i) {
 function afterClose(next, back) {
   go('closeGame'); M.timers.push(setTimeout(next, 3000)); M.closeBack = back;
 }
-const nav = { T: () => go('teamHostPending'), A: () => go('achievements'), U: () => go('selfUpdate'), N: () => go('settings'), M: () => go('addModPick'), P: () => go('playProfile'), K: () => go('keys'), V: () => go('gfx'), L: () => go('crashes'), S: () => go('shots'), J: () => go('logs'),
+const nav = { C: () => go('chars'), T: () => go('teamHostPending'), A: () => go('achievements'), U: () => go('selfUpdate'), N: () => go('settings'), M: () => go('addModPick'), P: () => go('playProfile'), K: () => go('keys'), V: () => go('gfx'), L: () => go('crashes'), S: () => go('shots'), J: () => go('logs'),
   D: () => toast('Открываю ModDB в браузере (в макете — только сообщение)', 'ok'), W: () => toast('Radmin VPN: в макете — только сообщение', 'muted'),
   H: () => runJob('Ищу отчёты друзей (GAMMA_Coop_report_….txt)…', 'смотрю папки', 1000, () => go('repairHelper'), 'home'),
   G: () => runJob('Проверяю базу G.A.M.M.A. в твоей игре…', 'считаю версии', 900, () => go('basePlan'), 'home') };
@@ -693,6 +734,7 @@ const KEY = {
     const nickEdit = () => openEdit(editSpec('НИК ДЛЯ КОМАНДЫ', 'Так тебя увидят друзья в команде. До 32 символов.', 'Ник:', null, M.nick), { validate: t => (t.length > 32 ? { text: 'Ник длиннее 32 символов (сейчас ' + t.length + ')', tone: 'warn' } : (t ? null : { text: 'Ник не может быть пустым', tone: 'warn' })), done: t => { M.nick = t; go('settings'); toast('Ник сохранён: ' + t, 'ok'); } });
     const moveEdit = () => openEdit(editSpec('НОВАЯ ПАПКА ДЛЯ ИГРЫ', 'Новая папка: латиница, цифры, _ и -, например D:\\GAMES\\STALKER_GAMMA', 'Папка:', 'folder'), { browse: 'folder', validate: t => (t.trim() ? null : { text: 'Впиши путь новой папки', tone: 'warn' }), done: t => runJob('Проверяю, можно ли переехать…', 'Считаю файлы… 120000', 1200, () => go(/\s|[А-Яа-я]/.test(t) ? 'moveCheckBad' : 'moveCheckCopy'), 'settings') });
     if (k === 'E') { nickEdit(); return true; }
+    if (k === 'H' || k === 'F') { M.role = k === 'H' ? 'host' : 'friend'; go('settings'); toast(k === 'H' ? 'Этот ПК — хост. Лаунчер переключится в течение 30 секунд' : 'Этот ПК — друг. Лаунчер переключится в течение 30 секунд', 'ok', 6); return true; }
     if (k === 'M') { moveEdit(); return true; }
     if (k === 'Enter') { if (p.sel < 3) toast('Открываю папку в проводнике (в макете — только сообщение)', 'muted'); else if (p.sel === 3) nickEdit(); else moveEdit(); return true; }
     if (k === 'Esc') { go('home'); return true; }
@@ -832,6 +874,20 @@ const KEY = {
     if (k === 'Esc') { go('home'); return true; }
     return false;
   },
+  chars(k) {
+    const m = M.chars || (M.chars = { sel: 0, open: null, friend: false }), n = CHARS.length, p = M.cur.page, list = p.data.state === 'list';
+    const redo = () => { M.cur = pageSnap(charsPage(m)); push(); return true; };
+    if (!list) { if (k === 'R') { toast('Читаю сейвы…', 'muted', 2); return true; } if (k === 'Esc') { go('home'); return true; } return false; }
+    if (k === 'Down') { m.sel = Math.min(n - 1, m.sel + 1); return redo(); }
+    if (k === 'Up') { m.sel = Math.max(0, m.sel - 1); return redo(); }
+    if (k === 'Enter') { m.open = m.open === CHARS[m.sel].name ? null : CHARS[m.sel].name; return redo(); }
+    if (k === 'O') { toast('Открываю папку с сейвом (в макете — только сообщение)', 'muted'); return true; }
+    if (k === 'B') { toast('Копия готова: ' + ROOT + '\\GAMMA Coop\\saves_backup\\' + CHARS[m.sel].name + '_20261209-213000.zip', 'ok'); return true; }
+    if (k === 'R') { toast('Читаю сейвы…', 'muted', 2); return true; }
+    if (k === 'Del') { M.cur = confirmSnap('УДАЛИТЬ ПЕРСОНАЖА', charsDelText.replace('katana_psych', CHARS[m.sel].name), 'Удалить', 'chars'); push(); return true; }
+    if (k === 'Esc') { go('home'); return true; }
+    return false;
+  },
   logs(k) {
     const p = M.cur.page, n = p.items ? p.items.length : 0;
     if ((k === 'Down' || k === 'Up') && n) { const s = Math.max(0, Math.min(n - 1, p.sel + (k === 'Down' ? 1 : -1))); M.cur = pageSnap(logsPage(s, false)); push(); return true; }
@@ -908,7 +964,7 @@ const KEY = {
   },
 };
 const KEY_BY_KIND = { settings: 'settings', moveCheck: 'moveCheck', moveDone: 'moveDone', movePending: 'movePending', playProfile: 'playProfile', buildList: 'buildList', diff: 'diff', same: 'same', fullSync: 'fullSync', closeGame: 'closeGame', profilePick: 'profilePick', saved: 'saved', repairConfirm: 'repairConfirm', repairOffer: 'repairOffer', pending: 'pending',
-  integrity: 'integrity', keys: 'keys', gfx: 'gfx', crashes: 'crashes', shots: 'shots', logs: 'logs', repairHelper: 'repairHelper', repairBuildConfirm: 'repairBuildConfirm', repairDone: 'repairDone', basePlan: 'basePlan', baseDone: 'baseDone',
+  integrity: 'integrity', keys: 'keys', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', repairHelper: 'repairHelper', repairBuildConfirm: 'repairBuildConfirm', repairDone: 'repairDone', basePlan: 'basePlan', baseDone: 'baseDone',
   team: 'generic', achievements: 'generic', confirm: 'generic', selfUpdate: 'generic', rendererPick: 'generic',
   addModPick: 'addMod', addModChoose: 'addMod', addModConfirm: 'addMod', addModExists: 'addMod', addModFomod: 'addMod', addModDone: 'addMod',
   rootList: 'generic', askRoot: 'generic', error: 'generic', info: 'generic', mystery: 'generic' };
@@ -916,6 +972,7 @@ const KEY_BY_KIND = { settings: 'settings', moveCheck: 'moveCheck', moveDone: 'm
 function onAction(a) {
   if (a.a === 'ready') { go((location.hash || '').slice(1) in F ? location.hash.slice(1) : 'home'); return; }
   if (!M.cur) return;
+  if (a.a === 'uiScale') { M.uiScale = Math.max(80, Math.min(150, Math.round((+a.v || 100) / 10) * 10)); if (M.cur.page && M.cur.page.kind === 'settings') { M.cur.page.data.uiScale = M.uiScale; M.cur.page.data.uiScalePending = false; push(); } return; }
   if (M.cur.edit) {
     const e = M.cur.edit, ctx = M.editCtx || { validate: t => (t.trim() ? null : { text: 'Впиши значение', tone: 'warn' }), done: () => toast('Принято (в макете дальше ничего не происходит)', 'ok'), browse: e.browse };
     if (a.a === 'editCancel') { const wasAsk = M.name === 'askRoot'; closeEdit(); if (wasAsk) { /* stay on the page */ } return; }

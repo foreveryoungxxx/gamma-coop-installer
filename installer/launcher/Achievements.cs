@@ -140,7 +140,8 @@ static class Achievements
             {
                 try
                 {
-                    m = new Mutex(false, "Local\\GAMMACoopStats_" + root.ToLowerInvariant().GetHashCode().ToString("x"));
+                    bool mc;
+                    m = SyncNet.NewMutex("Local\\GAMMACoopStats_" + root.ToLowerInvariant().GetHashCode().ToString("x"), false, out mc);
                     held = m.WaitOne(5000);
                 }
                 catch (AbandonedMutexException) { held = true; }
@@ -284,7 +285,7 @@ static class Achievements
 
     static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
     static long lastTickMs = -1;
-    static double gameSec;
+    static double gameSec, sessionSec;   // sessionSec = how long the current run of the game process has lasted
 
     // called every loop pass (~1 s): counts the minutes the game process ran
     public static void Tick(string root, bool gameRunning)
@@ -292,7 +293,8 @@ static class Achievements
         long now = clock.ElapsedMilliseconds;
         double dt = lastTickMs < 0 ? 0 : Math.Min((now - lastTickMs) / 1000.0, 5.0);
         lastTickMs = now;
-        if (!gameRunning) return;
+        if (!gameRunning) { sessionSec = 0; return; }
+        sessionSec += dt;
         gameSec += dt;
         if (gameSec < 60) return;
         int n = (int)(gameSec / 60);
@@ -302,6 +304,7 @@ static class Achievements
             Inc(s, "play_min", n);
             Inc(s, "no_crash_cur_min", n);
             s.Stats["no_crash_best_min"] = Math.Max(Get(s, "no_crash_best_min"), Get(s, "no_crash_cur_min"));
+            s.Stats["session_best_min"] = Math.Max(Get(s, "session_best_min"), (int)(sessionSec / 60));
         });
     }
 
@@ -336,6 +339,7 @@ static class Achievements
             r["title"] = hide ? "???" : Str(it, "title");
             r["desc"] = hide ? "Секретное достижение" : Str(it, "desc");
             r["secret"] = secret; r["unlocked"] = un; r["when"] = un ? when : "";
+            r["icon"] = hide ? "" : Str(it, "icon");
             r["value"] = Num(Math.Min(val, goal)); r["goal"] = Num(goal);
             items.Add(r);
             int c;
@@ -450,14 +454,15 @@ static class Achievements
             Directory.CreateDirectory(di);
             File.WriteAllText(Path.Combine(di, "achievements.json"),
                 "{\"version\":1,\"groups\":[{\"id\":\"a\",\"title\":\"A\"},{\"id\":\"b\",\"title\":\"B\"}],\"items\":["
-                + "{\"id\":\"l1\",\"group\":\"a\",\"title\":\"Launches\",\"desc\":\"d1\",\"stat\":\"launches\",\"goal\":2,\"secret\":false},"
+                + "{\"id\":\"l1\",\"group\":\"a\",\"title\":\"Launches\",\"desc\":\"d1\",\"stat\":\"launches\",\"goal\":2,\"secret\":false,\"icon\":\"ach/l1.png\"},"
                 + "{\"id\":\"g1\",\"group\":\"a\",\"title\":\"Revives\",\"desc\":\"d2\",\"stat\":\"game.revives\",\"goal\":50,\"secret\":false},"
-                + "{\"id\":\"s1\",\"group\":\"b\",\"title\":\"Hidden\",\"desc\":\"real desc\",\"stat\":\"game.faction_kills.monolith\",\"goal\":5,\"secret\":true},"
+                + "{\"id\":\"s1\",\"group\":\"b\",\"title\":\"Hidden\",\"desc\":\"real desc\",\"stat\":\"game.faction_kills.monolith\",\"goal\":5,\"secret\":true,\"icon\":\"ach/s1.png\"},"
                 + "{\"id\":\"p1\",\"group\":\"b\",\"title\":\"Photos\",\"desc\":\"d4\",\"stat\":\"screenshots\",\"goal\":2,\"secret\":false}]}", new UTF8Encoding(false));
             Launched(root);
             Dictionary<string, object> j = (Dictionary<string, object>)Js.DeserializeObject(Json(root));
             Dictionary<string, object> l1 = Find(j, "l1");
             Chk(!(bool)l1["unlocked"] && Dbl(l1["value"]) == 1 && Dbl(l1["goal"]) == 2, "l1 after 1 launch");
+            Chk(Str(l1, "icon") == "ach/l1.png" && Str(Find(j, "s1"), "icon") == "" && Str(Find(j, "g1"), "icon") == "", "icon pass-through / secret masking");
             Launched(root);
             string when1 = Str(Find(Js2(Json(root)), "l1"), "when");
             Chk(when1.Length > 0 && (bool)Find(Js2(Json(root)), "l1")["unlocked"], "l1 not unlocked at goal");
@@ -498,8 +503,11 @@ static class Achievements
             State st = Load(root);
             Chk(Get(st, "crashes") == 2, "crashes");
             gameSec = 0; lastTickMs = -1;
-            gameSec = 125; Tick(root, true);   // 2 minutes
+            sessionSec = 0; gameSec = 125; sessionSec = 125; Tick(root, true);   // 2 minutes
             st = Load(root);
+            Chk(Get(st, "session_best_min") == 2, "session_best_min");
+            Tick(root, false);
+            Chk(sessionSec == 0, "session not reset when the game is closed");
             Chk(Get(st, "play_min") == 2 && Get(st, "no_crash_cur_min") == 2 && Get(st, "no_crash_best_min") == 2, "play minutes");
             Crashed(root, 1);
             st = Load(root);

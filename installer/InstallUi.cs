@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace GammaCoop
 {
@@ -182,10 +183,42 @@ namespace GammaCoop
             return (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
         }
 
+        // the text of an error as the user sees it (the log keeps the raw one): ModDB's "Too Many Requests" gets a calm explanation,
+        // any HTML is stripped to plain text, a long text is cut. A short plain text stays as it is.
+        public static string FriendlyError(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return raw ?? "";
+            if (raw.IndexOf("Too Many Requests", StringComparison.OrdinalIgnoreCase) >= 0 || raw.IndexOf("hitting our server repeatedly", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Match m = Regex.Match(raw, @"check back in\s*(\d+)\s*min", RegexOptions.IgnoreCase);
+                string wait = m.Success ? "примерно " + m.Groups[1].Value + " мин" : "около часа";
+                return "ModDB временно ограничил загрузки (слишком много запросов). Ничего не сломалось, прогресс сохранён. Подожди " + wait + " и нажми «Повторить с места» — продолжит с места.";
+            }
+            string t = raw;
+            bool html = Regex.IsMatch(t, @"<\s*/?\s*[a-zA-Z!][^>]*>");
+            if (html)
+            {
+                t = Regex.Replace(t, @"<\s*(script|style)\b.*?<\s*/\s*\1\s*>", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                t = Regex.Replace(t, @"<!--.*?-->", " ", RegexOptions.Singleline);
+                t = Regex.Replace(t, @"<[^>]*>", " ");
+                t = System.Net.WebUtility.HtmlDecode(t).Replace("<", " ").Replace(">", " ");
+                t = Regex.Replace(t, @"\s+", " ").Trim();
+                if (t.Length == 0) t = "сервер ответил веб-страницей вместо данных";
+            }
+            else t = t.Replace("\r", "").Trim();
+            if (!html && t.Length <= 300) return t;
+            if (t.Length > 300)
+            {
+                int cut = t.LastIndexOf(' ', 300);
+                t = t.Substring(0, cut > 150 ? cut : 300).TrimEnd() + "…";
+            }
+            return html || raw.Length > 300 ? t + " (…подробности в логе)" : t;
+        }
+
         void FailedLines(List<string> l, List<int> c)
         {
             string err;
-            lock (eng.L) { err = eng.Error; }
+            lock (eng.L) { err = FriendlyError(eng.Error); }
             Ln(l, c, "Установка остановилась с ошибкой:", CBad);
             Ln(l, c, "", CText);
             int n = 0;

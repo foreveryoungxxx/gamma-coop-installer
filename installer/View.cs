@@ -109,7 +109,7 @@ namespace GammaCoop
             { "buildList", "Что загрузить" }, { "rootList", "Нашёл несколько" }, { "askRoot", "Нужен путь" }, { "diff", "Сборка ещё не применена — проверь список" },
             { "same", "Изменений нет" }, { "fullSync", "Долго и тяжело — подтверди" }, { "closeGame", "Игра и Mod Organizer мешают" },
             { "profilePick", "Профиль MO2, моды которого получат друзья" }, { "saved", "Можно отправлять друзьям" }, { "repairConfirm", "Моды кооп из последней сборки" },
-            { "repairOffer", "Хост прислал файл с модами" }, { "pending", "Прошлый запуск оборвался" }, { "crashes", "Логи сохраняются сами" }, { "shots", "Скриншоты игры (клавиша F12)" }, { "logs", "Журналы установщика, лаунчера и игры" },
+            { "repairOffer", "Хост прислал файл с модами" }, { "pending", "Прошлый запуск оборвался" }, { "crashes", "Логи сохраняются сами" }, { "shots", "Скриншоты игры (клавиша F12)" }, { "chars", "Сейвы из папки игры" }, { "logs", "Журналы установщика, лаунчера и игры" },
             { "settings", "Папки игры, ник для команды, переезд" }, { "moveCheck", "Проверь, что я сделаю, — ничего ещё не тронуто" }, { "moveDone", "Игра на новом месте" }, { "movePending", "Прошлый переезд не закончился" },
             { "keys", "Управление игры и MCM" }, { "gfx", "Пока не нажмёшь «Сохранить», в файлы игры ничего не пишется" }, { "playProfile", "С каким профилем Mod Organizer открывается игра" },
             { "addModPick", "Архив мода: из «Загрузок» или свой файл" }, { "addModChoose", "В архиве несколько вариантов" }, { "addModConfirm", "Проверь, что поставлю" }, { "addModExists", "Такой мод уже стоит" },
@@ -302,7 +302,7 @@ namespace GammaCoop
                 List<string[]> st = new List<string[]>();
                 ProgStats(ph, now, st);
                 foreach (string[] x in st) stats.Add(Dict("l", x[0], "v", x[1]));
-                if (ph == Phase.Failed) err = eng.Error;
+                if (ph == Phase.Failed) err = FriendlyError(eng.Error);
                 if (ph == Phase.RateLimit) wl = HourglassTime(now, out wfrac);
             }
             string overlay = null;
@@ -361,7 +361,7 @@ namespace GammaCoop
             new string[] { "hub: [G] base file confirm", "hub/basePlan" }, new string[] { "hub: [G] base file saved", "hub/baseDone" },
             new string[] { "hub: [K]", "hub/keys" },
             new string[] { "hub: [V] graphics saved", "hub/info" }, new string[] { "hub: [V]", "hub/gfx" },
-            new string[] { "hub: [S]", "hub/shots" }, new string[] { "hub: [J]", "hub/logs" },
+            new string[] { "hub: [C] characters", "hub/chars" }, new string[] { "hub: [C] confirm", "hub/confirm" }, new string[] { "hub: [S]", "hub/shots" }, new string[] { "hub: [J]", "hub/logs" },
             new string[] { "hub: [T] confirm", "hub/confirm" }, new string[] { "hub: [T] page", "hub/team" }, new string[] { "hub: [A] confirm", "hub/confirm" }, new string[] { "hub: [A] page", "hub/achievements" }, new string[] { "hub: [Up] confirm", "hub/selfUpdate" },
             new string[] { "hub: [addmod] pick", "hub/addModPick" }, new string[] { "hub: [addmod] confirm", "hub/addModConfirm" }, new string[] { "hub: [addmod] done", "hub/addModDone" },
             new string[] { "hub: [N]", "hub/settings" }, new string[] { "hub: [M] check", "hub/moveCheck" }, new string[] { "hub: [M] done", "hub/moveDone" },
@@ -398,6 +398,7 @@ namespace GammaCoop
                     if ((kind == "keys" || kind == "gfx") && (pdata == null || Cnt(pdata["rows"]) == 0)) ViewFail(label, kind + ": нет строк");
                     if (kind == "integrity" && pdata != null && (bool)pdata["ok"] != (label.IndexOf("all fine", StringComparison.Ordinal) >= 0)) ViewFail(label, "integrity ok не тот");
                     if (kind == "shots" && (pdata == null || Cnt(pdata["files"]) != 4)) ViewFail(label, "shots: файлов " + (pdata == null ? -1 : Cnt(pdata["files"])));
+                    if (kind == "chars" && (pdata == null || ((string)pdata["state"]).Length == 0 || ((string)pdata["state"] == "list") != (Cnt(pdata["chars"]) > 0))) ViewFail(label, "chars: нет данных");
                     if (kind == "logs")
                     {
                         Dictionary<string, object> lv = pdata == null ? null : pdata["view"] as Dictionary<string, object>;
@@ -409,7 +410,7 @@ namespace GammaCoop
                     if (kind == "settings" && (pdata == null || ((string)pdata["root"]).Length == 0 || ((string)pdata["nick"]).Length == 0)) ViewFail(label, "settings: нет данных");
                     if (kind == "team" && (pdata == null || ((string)pdata["mode"]).Length == 0 || (sn["team"] == null && label.IndexOf("offline", StringComparison.Ordinal) < 0))) ViewFail(label, "team: нет данных");
                     if (kind == "team" && pdata != null && (string)pdata["mode"] == "host" && label.StartsWith("hub: [T] page host", StringComparison.Ordinal) && Cnt(pdata["members"]) != 3) ViewFail(label, "team: участников " + Cnt(pdata["members"]));
-                    if (kind == "achievements" && (pdata == null || (label.IndexOf("offline", StringComparison.Ordinal) < 0 && (Cnt(pdata["groups"]) != 13 || Cnt(pdata["items"]) != 47)))) ViewFail(label, "achievements: " + (pdata == null ? "нет данных" : Cnt(pdata["groups"]) + " групп, " + Cnt(pdata["items"]) + " достижений"));
+                    if (kind == "achievements" && (pdata == null || (label.IndexOf("offline", StringComparison.Ordinal) < 0 && (Cnt(pdata["groups"]) != AchDefCount("groupsShown") || Cnt(pdata["items"]) != AchDefCount("items"))))) ViewFail(label, "achievements: " + (pdata == null ? "нет данных" : Cnt(pdata["groups"]) + " групп, " + Cnt(pdata["items"]) + " достижений"));
                     if (kind == "selfUpdate" && (pdata == null || ((string)pdata["latest"]).Length == 0)) ViewFail(label, "selfUpdate: нет версии");
                     if (kind == "moveCheck" &&(pdata == null || Cnt(pdata["lines"]) == 0)) ViewFail(label, "moveCheck: нет строк");
                     if (kind == "moveDone" && (pdata == null || ((string)pdata["to"]).Length == 0)) ViewFail(label, "moveDone: нет путей");

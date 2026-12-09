@@ -181,6 +181,51 @@ static class TeamCheck
 
 // ---------- team state: host (team.json, members, reports) or friend (team_member.json, heartbeat, check) ----------
 
+// what the player is doing in the game: gc_stats.script writes gc_status.json (level id, faction id, hp %, invictus flag) every 5 s;
+// a stale file (game closed / on the menu) means "unknown" = an empty detail
+static class GameStatus
+{
+    public static Dictionary<string, object> Detail(string root)
+    {
+        Dictionary<string, object> r = new Dictionary<string, object>();
+        try
+        {
+            string best = null;
+            DateTime bt = DateTime.MinValue;
+            foreach (string p in new string[] { Path.Combine(root, @"ANOMALY\appdata\savedgames\gc_status.json"), Path.Combine(root, @"GAMMA\overwrite\appdata\savedgames\gc_status.json") })
+            {
+                if (!File.Exists(p)) continue;
+                DateTime t = File.GetLastWriteTimeUtc(p);
+                if (best == null || t > bt) { best = p; bt = t; }
+            }
+            if (best == null || (DateTime.UtcNow - bt).TotalSeconds > 20) return r;
+            Dictionary<string, object> d = SyncNet.Js.DeserializeObject(File.ReadAllText(best, new UTF8Encoding(false))) as Dictionary<string, object>;
+            if (d == null) return r;
+            return Clean(d);
+        }
+        catch (Exception) { return r; }
+    }
+
+    // the shape that travels over the network: level + Russian names are filled in here, everything clipped
+    public static Dictionary<string, object> Clean(Dictionary<string, object> d)
+    {
+        Dictionary<string, object> r = new Dictionary<string, object>();
+        if (d == null) return r;
+        string level = TeamNode.Clean(SyncNet.Str(d, "level"), 40), fac = TeamNode.Clean(SyncNet.Str(d, "faction"), 24);
+        if (level.Length == 0 && fac.Length == 0) return r;
+        string ln, fn;
+        if (!Launcher.Locations.TryGetValue(level, out ln)) ln = TeamNode.Clean(SyncNet.Str(d, "levelName"), 48);
+        if (ln.Length == 0) ln = level;
+        if (!Launcher.Factions.TryGetValue(fac, out fn)) fn = fac;
+        double hp = -1;
+        try { if (d.ContainsKey("hp") && d["hp"] != null) hp = Convert.ToDouble(d["hp"], CultureInfo.InvariantCulture); } catch (Exception) { }
+        r["level"] = level; r["levelName"] = ln; r["faction"] = fac; r["factionName"] = fn;
+        r["hp"] = hp < 0 ? -1 : (int)Math.Min(100, Math.Round(hp));
+        r["invictus"] = d.ContainsKey("invictus") && d["invictus"] is bool && (bool)d["invictus"];
+        return r;
+    }
+}
+
 class TeamNode
 {
     class Mem
@@ -189,6 +234,7 @@ class TeamNode
         public DateTime LastSeen = DateTime.MinValue;
         public Dictionary<string, object> Report;
         public int[] Counts = new int[4];
+        public Dictionary<string, object> Detail = new Dictionary<string, object>();
     }
 
     readonly string root;
@@ -265,7 +311,8 @@ class TeamNode
         using (SHA1 h = SHA1.Create()) return SyncNet.Hex(h.ComputeHash(Encoding.UTF8.GetBytes(s)));
     }
 
-    public string Nick()
+    // order: launcher.json "nick" (set by hand) -> the xrRazom co-op name from the game's user.ltx -> the Windows user
+    public static string NickInfo(string root, out string source)
     {
         try
         {
@@ -273,13 +320,44 @@ class TeamNode
             if (File.Exists(f))
             {
                 string n = Clean(Str(Obj(File.ReadAllText(f, Encoding.UTF8)), "nick"), 32);
-                if (n.Length > 0) return n;
+                if (n.Length > 0) { source = "manual"; return n; }
             }
         }
         catch (Exception) { }
+        string x = XrrNick(root);
+        if (x.Length > 0) { source = "xrrazom"; return x; }
+        source = "windows";
         string u = Clean(Environment.UserName, 32);
         return u.Length > 0 ? u : "player";
     }
+
+    // xrRazom keeps the co-op nickname in the engine console variable xrr_player_name, saved as a line of user.ltx on game exit
+    // (the game's appdata is ANOMALY\appdata; GAMMA\overwrite\appdata is the MO2 fallback); the newest file wins
+    static string XrrNick(string root)
+    {
+        string best = "";
+        DateTime bt = DateTime.MinValue;
+        foreach (string p in new string[] { Path.Combine(root, @"ANOMALY\appdata\user.ltx"), Path.Combine(root, @"GAMMA\overwrite\appdata\user.ltx") })
+        {
+            try
+            {
+                if (!File.Exists(p)) continue;
+                DateTime t = File.GetLastWriteTimeUtc(p);
+                if (best.Length > 0 && t <= bt) continue;
+                foreach (string line in File.ReadAllLines(p, Encoding.UTF8))
+                {
+                    if (!line.StartsWith("xrr_player_name", StringComparison.Ordinal)) continue;
+                    string v = Clean(line.Substring(15), 32);
+                    if (v.Length > 0 && line.Length > 15 && char.IsWhiteSpace(line[15])) { best = v; bt = t; }
+                    break;
+                }
+            }
+            catch (Exception) { }
+        }
+        return best;
+    }
+
+    public string Nick() { string s; return NickInfo(root, out s); }
 
     void SetNick(string nick)
     {
@@ -432,6 +510,7 @@ class TeamNode
             if (ce != null) foreach (object v in ce) { c.Add(Int(v, 0)); if (c.Count >= 4) break; }
             while (c.Count < 4) c.Add(0);
             r["counts"] = c;
+            r["detail"] = GameStatus.Clean(d.ContainsKey("detail") ? d["detail"] as Dictionary<string, object> : null);
             l.Add(r);
             if (l.Count >= 64) break;
         }
@@ -507,6 +586,7 @@ class TeamNode
             string st = Clean(Str(d, "status"), 8);
             m.Status = st == "mo2" || st == "game" ? st : "idle";
             m.App = Clean(Str(d, "app"), 32); m.BuildId = Clean(Str(d, "buildId"), 64);
+            m.Detail = m.Status == "game" ? GameStatus.Clean(d.ContainsKey("detail") ? d["detail"] as Dictionary<string, object> : null) : new Dictionary<string, object>();
             string hash = Clean(Str(d, "reportHash"), 64);
             bool need = false;
             Dictionary<string, object> rep = d.ContainsKey("report") ? CleanReport(d["report"]) : null;
@@ -520,9 +600,9 @@ class TeamNode
             r["team"] = teamName; r["hostNick"] = hostNick; r["hostBuildId"] = hostBuild;
             if (need) r["needReport"] = true;
             List<object> roster = new List<object>();
-            roster.Add(RosterEntry(hostNick, hostStatus, true, AppInfo.Version, HostCounts(hostDrift)));
+            roster.Add(RosterEntry(hostNick, hostStatus, true, AppInfo.Version, HostCounts(hostDrift), hostStatus == "game" ? GameStatus.Detail(root) : null));
             foreach (Mem x in members)
-                if (x.State == "member") roster.Add(RosterEntry(x.Nick, x.Status, Online(x), x.App, x.Counts));
+                if (x.State == "member") roster.Add(RosterEntry(x.Nick, x.Status, Online(x), x.App, x.Counts, Online(x) ? x.Detail : null));
             r["roster"] = roster;
             return SyncNet.Js.Serialize(r);
         }
@@ -530,10 +610,11 @@ class TeamNode
 
     static bool Online(Mem m) { return (DateTime.UtcNow - m.LastSeen).TotalSeconds < 45; }
 
-    static Dictionary<string, object> RosterEntry(string nick, string status, bool online, string app, int[] counts)
+    static Dictionary<string, object> RosterEntry(string nick, string status, bool online, string app, int[] counts, Dictionary<string, object> detail)
     {
         Dictionary<string, object> d = new Dictionary<string, object>();
         d["nick"] = nick; d["status"] = status; d["online"] = online; d["app"] = app; d["counts"] = CountsList(counts);
+        d["detail"] = detail ?? new Dictionary<string, object>();
         return d;
     }
 
@@ -622,6 +703,7 @@ class TeamNode
                 if (hp == null) { lock (lk) meState = "unreachable"; return; }
                 Dictionary<string, object> b = new Dictionary<string, object>();
                 b["id"] = myId; b["nick"] = Nick(); b["app"] = AppInfo.Version; b["buildId"] = SyncClient.InstalledId(root); b["status"] = Status();
+                if ((string)b["status"] == "game") b["detail"] = GameStatus.Detail(root);
                 string hash = "";
                 if (rep != null)
                 {
@@ -703,7 +785,8 @@ class TeamNode
     {
         LastLocal = DateTime.UtcNow;
         bool host = IsHost();
-        string nick = Nick(), hostBuild = host && Server != null ? Server.BuildIdOrEmpty() : "";
+        string nickSrc;
+        string nick = NickInfo(root, out nickSrc), hostBuild = host && Server != null ? Server.BuildIdOrEmpty() : "";
         string status = Status();
         List<object> codes = new List<object>();
         if (host)
@@ -719,7 +802,7 @@ class TeamNode
         Dictionary<string, object> d = new Dictionary<string, object>();
         lock (lk)
         {
-            d["role"] = host ? "host" : "friend"; d["nick"] = nick; d["app"] = AppInfo.Version;
+            d["role"] = host ? "host" : "friend"; d["nick"] = nick; d["nickSource"] = nickSrc; d["app"] = AppInfo.Version;
             d["team"] = host ? (teamName ?? "") : meTeam;
             d["inviteCodes"] = codes;
             List<object> ms = new List<object>();
@@ -727,12 +810,14 @@ class TeamNode
             {
                 Dictionary<string, object> h = new Dictionary<string, object>();
                 h["id"] = "host"; h["nick"] = nick; h["state"] = "member"; h["online"] = true; h["status"] = status; h["app"] = AppInfo.Version;
+                h["detail"] = status == "game" ? GameStatus.Detail(root) : new Dictionary<string, object>();
                 h["buildId"] = hostBuild; h["checked"] = hostDriftChecked; h["counts"] = CountsList(HostCounts(hostDrift)); h["conflicts"] = hostDrift;
                 ms.Add(h);
                 foreach (Mem m in members)
                 {
                     Dictionary<string, object> x = new Dictionary<string, object>();
                     x["id"] = m.Id; x["nick"] = m.Nick; x["state"] = m.State; x["online"] = m.State == "member" && Online(m); x["status"] = m.Status; x["app"] = m.App;
+                    x["detail"] = m.State == "member" && Online(m) ? m.Detail : new Dictionary<string, object>();
                     x["buildId"] = m.BuildId; x["checked"] = m.Report != null ? Str(m.Report, "checked") : "";
                     x["counts"] = CountsList(m.Counts); x["conflicts"] = m.Report != null ? m.Report["conflicts"] : new List<object>();
                     ms.Add(x);
@@ -742,6 +827,7 @@ class TeamNode
             Dictionary<string, object> me = new Dictionary<string, object>();
             string shown = memHost.Length > 0 ? memHost : (autoHost != null ? autoHost.Host + (autoHost.Port != SyncNet.DefaultPort ? ":" + autoHost.Port : "") : "");
             me["state"] = host ? "none" : meState; me["host"] = shown; me["team"] = meTeam; me["hostNick"] = meHostNick;
+            me["detail"] = status == "game" ? GameStatus.Detail(root) : new Dictionary<string, object>();
             me["roster"] = meRoster ?? new List<object>(); me["report"] = myReport; me["checking"] = checking;
             d["me"] = me;
             Dictionary<string, object> u = new Dictionary<string, object>();
@@ -885,28 +971,70 @@ static class NetDaemon
             catch (Exception) { }
         };
         bool created;
-        using (Mutex mtx = new Mutex(true, mutexName, out created))
+        using (Mutex mtx = SyncNet.NewMutex(mutexName, true, out created))
         {
             if (!created) return 0;
             bool host = SyncNet.IsHost(root);
+            string addrKey = host ? AddrKey() : "";
             log("net daemon " + AppInfo.Version + " started, " + (host ? "host" : "friend"));
             TeamNode node = new TeamNode(root, log, mo, game);
             SyncServer srv = SyncServer.Start(root, SyncNet.DefaultPort, log, !host, true, node);
             node.Server = srv;
             node.StartBackground();
-            DateTime busy = DateTime.UtcNow;
+            // our own exe: when it changes on disk (new version) or is renamed away, we exit so that the new launcher / window starts the new daemon
+            string exe = null; long exeLen = 0; DateTime exeTime = DateTime.MinValue;
+            try { exe = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName; FileInfo fi = new FileInfo(exe); exeLen = fi.Length; exeTime = fi.LastWriteTimeUtc; }
+            catch (Exception) { exe = null; }
+            DateTime busy = DateTime.UtcNow, checkedAt = DateTime.UtcNow;
             while (true)
             {
                 Thread.Sleep(5000);
-                bool b = srv.Active > 0 || (DateTime.UtcNow - node.LastLocal).TotalMinutes < 10;
+                if ((DateTime.UtcNow - checkedAt).TotalSeconds >= 30)
+                {
+                    checkedAt = DateTime.UtcNow;
+                    try
+                    {
+                        // role and private addresses may change (role.txt, VPN comes up): rebind the listeners (host: private + loopback; friend: loopback)
+                        bool h2 = SyncNet.IsHost(root);
+                        string k2 = h2 ? AddrKey() : "";
+                        if (h2 != host || k2 != addrKey)
+                        {
+                            log("net daemon: " + (h2 != host ? "role is now " + (h2 ? "host" : "friend") : "private addresses changed") + ", rebinding");
+                            srv.Stop();
+                            srv = SyncServer.Start(root, SyncNet.DefaultPort, log, !h2, true, node);
+                            node.Server = srv;
+                            host = h2; addrKey = k2;
+                        }
+                        if (exe != null)
+                        {
+                            FileInfo fi = new FileInfo(exe);
+                            if (!fi.Exists || fi.Length != exeLen || fi.LastWriteTimeUtc != exeTime) { log("net daemon: its exe changed on disk, exiting"); break; }
+                        }
+                    }
+                    catch (Exception e) { log("net daemon: periodic check: " + e.Message); }
+                }
+                // friends knocking (any /gc/* from another PC) keep the daemon alive, as the window and the game do
+                bool b = srv.Active > 0 || (DateTime.UtcNow - node.LastLocal).TotalMinutes < 10 || (DateTime.UtcNow - SyncServer.LastRemote).TotalMinutes < 10;
                 try { b = b || mo() || game(); } catch (Exception) { b = true; }
                 if (b) busy = DateTime.UtcNow;
-                else if ((DateTime.UtcNow - busy).TotalMinutes >= 10) break;
+                else if ((DateTime.UtcNow - busy).TotalMinutes >= 10) { log("net daemon: idle for 10 minutes"); break; }
             }
             srv.Stop();
-            log("net daemon: idle for 10 minutes, exiting");
+            log("net daemon: exiting");
         }
         return 0;
+    }
+
+    static string AddrKey()
+    {
+        try
+        {
+            List<string> l = new List<string>();
+            foreach (IPAddress a in SyncServer.PrivateAddresses()) l.Add(a.ToString());
+            l.Sort(StringComparer.Ordinal);
+            return string.Join(",", l.ToArray());
+        }
+        catch (Exception) { return ""; }
     }
 }
 
@@ -1000,7 +1128,11 @@ static class TeamTest
             Directory.CreateDirectory(Path.Combine(friend, "GAMMA Coop"));
             File.WriteAllText(Path.Combine(friend, @"GAMMA Coop\launcher.json"), "{\"host\":\"127.0.0.1:" + hp + "\",\"nick\":\"Friend\"}", new UTF8Encoding(false));
             Func<bool> no = delegate () { return false; };
-            TeamNode hn = new TeamNode(host, log, no, no), fn = new TeamNode(friend, log, no, no);
+            bool friendInGame = false;
+            Func<bool> fgame = delegate () { return friendInGame; };
+            // the host has no nick in launcher.json: the xrRazom name from user.ltx is used
+            Put(host + @"\ANOMALY\appdata\user.ltx", "foo 1\r\nxrr_player_name Katana_Test\r\nbar 2\r\n");
+            TeamNode hn = new TeamNode(host, log, no, no), fn = new TeamNode(friend, log, no, fgame);
             hs = SyncServer.Start(host, hp, log, true, false, hn); hn.Server = hs;
             fs = SyncServer.Start(friend, fp, log, true, false, fn); fn.Server = fs;
 
@@ -1021,6 +1153,23 @@ static class TeamTest
             Dictionary<string, object> me = (Dictionary<string, object>)Call(fp, "GET", "/gc/local/team", null)["me"];
             Check(S(me, "state") == "member", "knock is not member: " + S(me, "state"));
             Check(((System.Collections.IList)me["roster"]).Count == 2, "roster is not 2");
+
+            // 1b. nick sources + the "detail" of a player who is in the game
+            st = Call(hp, "GET", "/gc/local/team", null);
+            Check(S(st, "nick") == "Katana_Test" && S(st, "nickSource") == "xrrazom", "host nick: " + S(st, "nick") + " / " + S(st, "nickSource"));
+            Check(S(Call(fp, "GET", "/gc/local/team", null), "nickSource") == "manual", "friend nickSource");
+            string nsrc;
+            Check(TeamNode.NickInfo(Path.Combine(dir, "nonick"), out nsrc).Length > 0 && nsrc == "windows", "windows fallback: " + nsrc);
+            Put(friend + @"\ANOMALY\appdata\savedgames\gc_status.json", "{\"level\":\"l01_escape\",\"faction\":\"stalker\",\"hp\":87.4,\"invictus\":true}");
+            fn.KnockNow();
+            Dictionary<string, object> dt = (Dictionary<string, object>)((Dictionary<string, object>)((System.Collections.IList)Call(hp, "GET", "/gc/local/team", null)["members"])[1])["detail"];
+            Check(dt.Count == 0, "detail must be empty while the friend is not in the game");
+            friendInGame = true;
+            fn.KnockNow();
+            dt = (Dictionary<string, object>)((Dictionary<string, object>)((System.Collections.IList)Call(hp, "GET", "/gc/local/team", null)["members"])[1])["detail"];
+            Check(S(dt, "level") == "l01_escape" && S(dt, "levelName") == "Кордон" && S(dt, "faction") == "stalker" && S(dt, "factionName") == "Одиночка" && S(dt, "hp") == "87" && S(dt, "invictus") == "True", "detail: " + SyncNet.Js.Serialize(dt));
+            friendInGame = false;
+            fn.KnockNow();
 
             // 2. the conflict check
             fn.CheckNow();

@@ -71,6 +71,7 @@ const ICONS = {
   save: wrapSvg('<path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h7V3"/><rect x="8" y="14" width="8" height="7"/>'),
   repair: wrapSvg('<path d="M14.5 6.5a4 4 0 0 0 5 5L11 20a2.1 2.1 0 0 1-3-3l8.5-8.5"/><path d="M14.5 6.5l3-3 3 3-3 3"/>'),
   integrity: wrapSvg('<path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/><path d="m8.8 12.2 2.4 2.4 4-4.4"/>'),
+  person: wrapSvg('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-4 3.8-6 7-6s6.2 2 7 6"/>'),
   copy: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>',
   warn: '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 20h19z"/><path d="M12 10v5"/><path d="M12 17.5v.5"/></svg>',
 };
@@ -89,7 +90,8 @@ const NAV = [
     { id: 'save', l: 'Сохранить сборку', kc: '3', menu: 2 },
     { id: 'repair', l: 'Починить кооп', kc: '4', menu: 3 },
     { id: 'integrity', l: 'Проверить целостность', kc: '5', menu: 4 },
-    { id: 'addmod', l: 'Добавить мод', kc: 'M', key: 'M' } ] },
+    { id: 'addmod', l: 'Добавить мод', kc: 'M', key: 'M' },
+    { id: 'chars', l: 'Мои персонажи', kc: 'C', key: 'C' } ] },
   { g: 'Сообщество', items: [
     { id: 'team', l: 'Команда', kc: 'T', key: 'T' }, { id: 'achievements', l: 'Достижения', kc: 'A', key: 'A' } ] },
   { g: 'Журналы', items: [
@@ -104,7 +106,7 @@ const KIND_NAV = {
   rootList: 'load', askRoot: 'load', buildList: 'load', diff: 'load', same: 'load', fullSync: 'load', closeGame: 'load', pending: 'load',
   profilePick: 'save', saved: 'save', integrity: 'integrity', repairOffer: 'repair', repairConfirm: 'repair',
   addModPick: 'addmod', addModChoose: 'addmod', addModConfirm: 'addmod', addModExists: 'addmod', addModFomod: 'addmod', addModDone: 'addmod',
-  keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', shots: 'shots', logs: 'logs', settings: 'settings', moveCheck: 'settings', moveDone: 'settings', team: 'team', achievements: 'achievements', selfUpdate: 'settings', rendererPick: 'settings', movePending: 'settings', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
+  keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', settings: 'settings', moveCheck: 'settings', moveDone: 'settings', team: 'team', achievements: 'achievements', selfUpdate: 'settings', rendererPick: 'settings', movePending: 'settings', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
 };
 function navId(s) {
   if (s.nav) return s.nav;
@@ -215,7 +217,7 @@ function listHtml(items, sel, detail, o) {
 }
 const toneBox = (p, tone) => callout(tone, lines(p.lines), '', 'big');
 
-const INLINE = { saved: ['R'], diff: ['P', 'B'], keys: ['C', 'V'], settings: ['Enter', 'E', 'M', 'U', 'S', 'R'], team: ['E', 'R', 'X', 'W'], achievements: ['Del'], addModPick: ['O', 'D'] };
+const INLINE = { saved: ['R'], diff: ['P', 'B'], keys: ['C', 'V'], settings: ['Enter', 'E', 'M', 'U', 'S', 'R', 'H', 'F'], team: ['E', 'R', 'X', 'W'], achievements: ['Del'], addModPick: ['O', 'D'] };
 /* add a mod (part C) */
 const AMEXT = { zip: 'ZIP', '7z': '7Z', rar: 'RAR' };
 const amProf = (d, withBtn) => '<div class="amprof"><span class="t-muted">Мод встанет в профиль</span><b class="t-text">«' + esc(d.profile) + '»</b>' + (withBtn ? '<button class="btn sm" data-act="key" data-k="P">Сменить' + kc('P') + '</button>' : '') + '</div>';
@@ -250,7 +252,8 @@ const KINDS = {
     if (g.same) h += '<div class="p t-ok">База G.A.M.M.A.: такая же, как у отправителя ✓</div>';
     else h += gammaBlock(g, 'У отправителя другая версия G.A.M.M.A.', false);
     h += panel('Параметры',
-      '<div class="optrow"><div class="ol">Куда ставить</div><div class="seg"><button class="' + (d.coopProfile ? 'on' : '') + '" ' + (d.coopProfile ? '' : 'data-act="key" data-k="P"') + '>Кооп-профиль «GAMMA Coop» (основной не трогаю)</button><button class="' + (d.coopProfile ? '' : 'on') + '" ' + (d.coopProfile ? 'data-act="key" data-k="P"' : '') + '>Основной профиль (как раньше)</button></div></div>' +
+      '<div class="optrow"><div class="ol">Куда ставить</div><div class="seg"><button class="' + (d.coopProfile ? 'on' : '') + '" ' + (d.coopProfile ? '' : 'data-act="key" data-k="P"') + '>Кооп-профиль «GAMMA Coop»</button><button class="' + (d.coopProfile ? '' : 'on') + '" ' + (d.coopProfile ? 'data-act="key" data-k="P"' : '') + '>Основной профиль (как раньше)</button></div></div>' +
+      '<div class="optnote t-muted">Отдельный список модов. Файлы модов, bin и настройки — общие для всех профилей.</div>' +
       (d.keys && d.keys.has ? '<div class="optrow"><div class="ol">Клавиши отправителя</div>' + sw(d.keys.take, d.keys.take ? 'Взять' : 'Не трогать', 'B', 'B') + '</div>' +
         (d.keys.take ? '<div class="optnote t-warn">Твои старые клавиши уйдут в резерв.</div>' : '') : ''));
     return h + '</div>';
@@ -313,6 +316,15 @@ const KINDS = {
       (f.img ? '<img loading="lazy" decoding="async" alt="" src="' + esc(f.src || (d.base + encodeURIComponent(f.name))) + '">' : '<div class="dds">DDS</div>') +
       '</div><div class="cap"><span class="cd">' + esc(f.when) + '</span><span class="cs">' + esc(f.size) + '</span></div></div>').join('') + '</div></div>';
   },
+  chars(p) {
+    const d = p.data || {}, cs = d.chars || [];
+    let h = '<div class="stack"><div class="p t-muted sm-t chint">' + esc(d.hint) + '</div>' + (d.friend ? callout('warn', '<p>' + esc(d.friendHint) + '</p>', '', 'big') : '');
+    if (d.state !== 'list') return h + panel('', '<div class="empty">' + icon(d.state === 'loading' ? 'dim' : 'warn', d.state === 'loading' ? '…' : '!', 'big') + '<div class="mt"><p class="p t-text">' + esc(d.msg) + '</p></div></div>') + (d.state === 'empty' && d.dir ? '<div><div class="ph">Папка:</div>' + pathbox(d.dir, true) + '</div>' : '') + '</div>';
+    return h + '<div class="chlist">' + cs.map((c, i) => '<div class="ccard' + (i === p.sel ? ' sel' : '') + (c.open ? ' open' : '') + '"><div class="chead" data-act="selenter" data-i="' + i + '"><div class="cth">' +
+      (c.thumb ? '<img alt="" decoding="async" src="' + esc(c.thumb) + '">' : '<div class="chph">' + ICONS.person + '</div>') + '</div><div class="cbody"><div class="cn">' + esc(c.name) + '</div><div class="cm"><span>' + esc(c.count) + '</span><span>последняя игра: ' + esc(c.last) + '</span></div>' +
+      (c.partners ? '<div class="cpl">Играли вместе: <b>' + esc(c.partners) + '</b></div>' : '') + '</div><span class="chev">' + (c.open ? '▾' : '▸') + '</span></div>' +
+      (c.open ? '<div class="csaves">' + (c.saves || []).map(x => '<div class="csv"><span class="ck">' + esc(x.kind) + '</span><span class="cw mono">' + esc(x.when) + '</span><span class="cpp">' + (x.partners ? esc(x.partners) : '') + '</span></div>').join('') + '</div>' : '') + '</div>').join('') + '</div></div>';
+  },
   logs(p) {
     const d = p.data || {}, it = d.items || [], v = d.view;
     if (!it.length || !v) return '<div class="stack">' + panel('', '<div class="empty">' + icon('warn', '!', 'big') + '<div class="mt">' + lines(p.lines) + '</div></div>') + '</div>';
@@ -358,6 +370,11 @@ const KINDS = {
         : callout('warn', '<p>Если у хоста этого мода нет — у вас будет конфликт при игре вместе. Лучше пусть хост добавит мод у себя и пересохранит сборку.</p>', '', 'big')) + '</div>';
   },
   settings(p) {
+    const scaleRow = d => { const v = d.uiScale; return '<div class="optrow"><div class="ol">Размер интерфейса</div><div class="grow"><div class="scl"><button class="btn sm" data-act="uiscale" data-v="' + Math.max(80, v - 10) + '" title="Меньше">−</button><input type="range" id="uiscale" min="80" max="150" step="10" value="' + v + '"><button class="btn sm" data-act="uiscale" data-v="' + Math.min(150, v + 10) + '" title="Больше">+</button><b class="t-text sv" id="uiscaleval">' + v + ' %</b><button class="btn sm" data-act="uiscale" data-v="100"' + (v === 100 ? ' disabled' : '') + '>Сбросить</button></div>' +
+      '<div class="t-dim sm-t">Всё в окне становится крупнее или мельче. Ctrl + колесо мыши делает то же самое.' + (d.uiScalePending ? ' <span class="t-warn">Сохранится, когда будет папка игры.</span>' : '') + '</div></div></div>'; };
+    const roleRow = d => !d.roleOk ? '<div class="optrow"><div class="ol">Роль этого ПК</div><div class="grow t-muted">Сначала установи игру</div></div>' :
+      '<div class="optrow"><div class="ol">Роль этого ПК</div><div class="seg"><button class="' + (d.role === 'host' ? 'on' : '') + '" ' + (d.role === 'host' ? '' : 'data-act="key" data-k="H"') + '>Хост</button><button class="' + (d.role === 'friend' ? 'on' : '') + '" ' + (d.role === 'friend' ? '' : 'data-act="key" data-k="F"') + '>Друг</button></div>' + (d.role ? '' : '<span class="t-warn sm-t" style="margin-left:12px">не задана — определяется сама</span>') + '</div>' +
+      '<div class="optnote t-muted">Хост раздаёт сборку и ведёт команду. Друг получает сборку от хоста. Лаунчер переключится в течение 30 секунд.</div>';
     const d = p.data || {};
     const row = (i, label, path) => '<div class="srow"><div class="sl">' + esc(label) + '</div><div class="spv mono" title="' + esc(path) + '">' + esc(path) + '</div><button class="btn sm" data-act="selenter" data-i="' + i + '">Открыть в проводнике</button></div>';
     return '<div class="stack">' +
@@ -365,6 +382,8 @@ const KINDS = {
       panel('Команда', '<div class="row"><div class="grow"><div class="sl">Ник для команды</div><div class="nick">' + esc(d.nick) + '</div><div class="t-dim sm-t">Так тебя видят друзья в команде. До 32 символов.</div></div>' + btn('E', 'Изменить', { sm: true }) + '</div>') +
       panel('Запуск игры', '<div class="optrow"><div class="ol">Как стартует игра</div><div class="seg"><button class="' + (d.startMode === 'mo2' ? '' : 'on') + '" ' + (d.startMode === 'mo2' ? 'data-act="key" data-k="S"' : '') + '>Сразу в игру</button><button class="' + (d.startMode === 'mo2' ? 'on' : '') + '" ' + (d.startMode === 'mo2' ? '' : 'data-act="key" data-k="S"') + '>Открывать Mod Organizer</button></div>' + kc('S') + '</div>' +
         '<div class="optrow"><div class="ol">Рендер</div><div class="grow"><b class="t-text">' + esc(d.rendererLabel) + '</b><div class="t-dim sm-t">Каким запуском Anomaly открывать игру. Кнопка «Запустить» не меняется.</div></div>' + btn('R', 'Выбрать', { sm: true }) + '</div>') +
+      panel('Роль этого ПК', roleRow(d)) +
+      (d.uiScale != null ? panel('Интерфейс', scaleRow(d)) : '') +
       panel('Установщик', updRow(d.installer)) +
       panel('Переезд', '<p class="p t-text">Перенесу всю игру — Anomaly, G.A.M.M.A. и GAMMA Coop — в другую папку или на другой диск. Сначала проверю место, пути и запущенные программы и покажу, что сделаю. Ярлыки, ModOrganizer.ini и файлы кооп поправлю сам.</p>' +
         '<p class="p t-muted">На тот же диск игра переезжает мгновенно (папка просто переименуется). На другой диск копируется, проверяется, и только потом старая папка удаляется. Если что-то прервётся, при следующем запуске предложу закончить.</p><div class="mt">' + btn('M', 'Переехать…', {}) + '</div>') + '</div>';
@@ -414,9 +433,19 @@ function updRow(u) {
 const SEVS = { 1: ['bad', '1 · Критично — не сыграете вместе / вылет'], 2: ['warn', '2 · Серьёзно — возможен рассинхрон'], 3: ['accent', '3 · Заметно — разный звук и тексты'], 4: ['muted', '4 · Только у тебя — графика и интерфейс'] };
 const sevChips = c => [0, 1, 2, 3].map(i => (c && c[i] > 0) ? '<span class="sevchip s' + (i + 1) + '" title="' + esc(SEVS[i + 1][1]) + '">' + c[i] + '</span>' : '').join('');
 const STCOL = { idle: 'ok', mo2: 'warn', game: 'accent' };
+// the second muted line under a nick: place · faction · HP (toned) · badge; '' when the member has no detail
+function memberDetail(x) {
+  if (!x) return '';
+  const parts = [];
+  if (x.place) parts.push(esc(x.place));
+  if (x.faction) parts.push(esc(x.faction));
+  if (x.hp != null && x.hp >= 0) parts.push('<span class="' + tc(x.tone || 'ok') + '">HP ' + x.hp + ' %</span>');
+  const h = parts.join(' · ') + (x.invictus ? (parts.length ? ' ' : '') + '<span class="badge inv">Инвиктус</span>' : '');
+  return h ? '<span class="md">' + h + '</span>' : '';
+}
 function teamMembers(d, p) {
   return '<div class="mlist">' + (d.members || []).map((m, i) => '<div class="mrow' + (i === p.sel ? ' sel' : '') + (m.pending ? ' pend' : '') + '" data-act="select" data-i="' + i + '"><span class="dot ' + (m.pending ? 't-warn' : (m.online ? 't-ok' : 't-dim')) + '"></span>' +
-    '<span class="mn">' + esc(m.nick) + (m.isHost ? '<em>хост</em>' : '') + '</span><span class="ms ' + tc(m.pending ? 'warn' : (m.online ? STCOL[m.status] || 'ok' : 'dim')) + '">' + esc(m.statusText) + '</span>' +
+    '<span class="mn">' + esc(m.nick) + (m.isHost ? '<em>хост</em>' : '') + memberDetail(m.detail) + '</span><span class="ms ' + tc(m.pending ? 'warn' : (m.online ? STCOL[m.status] || 'ok' : 'dim')) + '">' + esc(m.statusText) + '</span>' +
     '<span class="mv mono">' + esc(m.app || '') + '</span><span class="mb mono">' + esc(m.build || '') + '</span><span class="mc">' + sevChips(m.counts) + '</span></div>').join('') + '</div>';
 }
 function teamConflicts(d, title) {
@@ -432,7 +461,8 @@ function teamConflicts(d, title) {
   if (d.conflictTotal > cs.length) h += '<div class="t-dim sm-t">…и ещё ' + (d.conflictTotal - cs.length) + '</div>';
   return h;
 }
-const nickRow = d => '<div class="row"><span class="t-muted">Твой ник</span><b class="t-text grow">' + esc(d.nick) + '</b>' + btn('E', 'Изменить ник', { sm: true }) + '</div>';
+const NICKHINT = { xrrazom: ['как в xrRazom', 'dim'], windows: ['имя из Windows — лучше поставь свой', 'warn'] };
+const nickRow = d => { const nh = NICKHINT[d.nickSource]; return '<div class="row"><span class="t-muted">Твой ник</span><span class="grow"><b class="t-text">' + esc(d.nick) + '</b>' + (nh ? '<span class="nhint sm-t ' + tc(nh[1]) + '">' + esc(nh[0]) + '</span>' : '') + '</span>' + btn('E', 'Изменить ник', { sm: true }) + '</div>'; };
 function teamPage(p) {
   const d = p.data || {}, m = d.mode;
   if (m === 'loading') return '<div class="stack">' + panel('', '<div class="jt">' + tf(26, 'fast sm') + '<span>Подключаюсь к лаунчеру…</span></div>') + '</div>';
@@ -465,14 +495,19 @@ function achPage(p) {
   if (d.mode === 'loading') return '<div class="stack">' + panel('', '<div class="jt">' + tf(26, 'fast sm') + '<span>Подключаюсь к лаунчеру…</span></div>') + '</div>';
   if (d.mode === 'offline') return '<div class="stack">' + callout('warn', '<p>' + esc(d.why) + '</p>', 'Лаунчер недоступен', 'big') + '</div>';
   let h = '<div class="stack">' + panel('', '<div class="row"><h2 class="grow">Открыто ' + d.done + ' из ' + d.total + '</h2></div><div class="barline mt">' + bar(d.total ? d.done / d.total : 0, 'big') + '</div>');
+  const LOCK = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#4f6747" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="1"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  const card = i => {
+    const hid = i.secret && !i.unlocked;
+    const ico = !hid && /^ach\/[A-Za-z0-9_\-]+\.png$/.test(i.icon || '') ? '<img src="' + esc(i.icon) + '" alt="" draggable="false" onerror="this.remove()">' : '';
+    return '<div class="acard' + (i.unlocked ? ' on' : ' off') + '"><div class="atop"><span class="aico' + (i.unlocked ? '' : ' lk') + '">' + (hid ? '<span class="aq">' + LOCK + '</span>' : '<span class="aph">' + tf(26) + '</span>') + ico + '</span><div class="atx"><div class="at2">' + esc(hid ? '???' : i.title) + '</div>' + (hid ? '' : '<div class="ad2">' + esc(i.desc) + '</div>') + '</div></div>' +
+      (!hid && i.goal > 1 ? '<div class="barline">' + bar(i.value / i.goal, 'mini') + '<span class="pct sm-t">' + Math.round(i.value) + '/' + Math.round(i.goal) + '</span></div>' : '') + (i.unlocked ? '<div class="aw t-ok">открыто ' + esc(i.when) + '</div>' : '') + '</div>';
+  };
   (d.groups || []).forEach(g => {
-    const its = (d.items || []).filter(i => i.group === g.id);
-    h += panel(esc(g.title) + '<span class="grow"></span><span class="t-dim">' + g.done + ' / ' + g.total + '</span>', '<div class="barline" style="margin-bottom:12px">' + bar(g.total ? g.done / g.total : 0, 'mini') + '</div><div class="agrid">' + its.map(i => {
-      const hid = i.secret && !i.unlocked;
-      return '<div class="acard' + (i.unlocked ? ' on' : ' off') + '"><div class="at2">' + esc(hid ? '???' : i.title) + '</div><div class="ad2">' + esc(hid ? 'Секретное достижение — откроется само' : i.desc) + '</div>' +
-        (!hid && i.goal > 1 ? '<div class="barline">' + bar(i.value / i.goal, 'mini') + '<span class="pct sm-t">' + Math.round(i.value) + '/' + Math.round(i.goal) + '</span></div>' : '') + (i.unlocked ? '<div class="aw t-ok">открыто ' + esc(i.when) + '</div>' : '') + '</div>';
-    }).join('') + '</div>');
+    const its = (d.items || []).filter(i => i.group === g.id && !i.secret);
+    h += panel(esc(g.title) + '<span class="grow"></span><span class="t-dim">' + g.done + ' / ' + g.total + '</span>', '<div class="barline" style="margin-bottom:12px">' + bar(g.total ? g.done / g.total : 0, 'mini') + '</div><div class="agrid">' + its.map(card).join('') + '</div>');
   });
+  const sec = (d.items || []).filter(i => i.secret), sc = d.secret || { done: 0, total: sec.length };
+  if (sec.length) h += panel('Секретные<span class="grow"></span><span class="t-dim">открыто ' + sc.done + ' из ' + sc.total + '</span>', '<div class="barline" style="margin-bottom:12px">' + bar(sc.total ? sc.done / sc.total : 0, 'mini') + '</div><div class="agrid">' + sec.map(card).join('') + '</div>');
   return h + '<div class="areset">' + btn('Del', 'Сбросить прогресс', { sm: true, danger: true }) + '</div></div>';
 }
 function gammaBlock(g, head, same) {
@@ -689,8 +724,12 @@ document.addEventListener('click', e => {
   else if (act === 'editCancel') bridge.send({ a: 'editCancel' });
   else if (act === 'paste') bridge.send({ a: 'paste' });
   else if (act === 'browse') bridge.send({ a: 'browse' });
+  else if (act === 'uiscale') bridge.send({ a: 'uiScale', v: +el.dataset.v });
   else if (act === 'copy') { try { navigator.clipboard.writeText(el.dataset.v); } catch (x) { /* no clipboard on file:// in some browsers */ } }
 });
+// the scale slider: the label follows while dragging, the zoom is applied on release
+document.addEventListener('input', e => { if (e.target && e.target.id === 'uiscale') { const l = $('#uiscaleval'); if (l) l.textContent = e.target.value + ' %'; } });
+document.addEventListener('change', e => { if (e.target && e.target.id === 'uiscale') bridge.send({ a: 'uiScale', v: +e.target.value }); });
 document.addEventListener('dblclick', e => {
   const el = e.target.closest('[data-dbl]');
   if (el) bridge.send({ a: 'key', k: 'Enter', shift: false });
