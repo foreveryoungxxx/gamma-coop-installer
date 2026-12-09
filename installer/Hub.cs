@@ -1461,6 +1461,7 @@ namespace GammaCoop
 
         // ------------------------------------------------------------ [5] Проверить целостность
         bool simIntegrityBad, simRepairFile;
+        bool simIntegrityExtras, simLightReport, simRepairLight;   // Alpha 5: extra config files in [5]; a light report in [H]; a light repair file in [4]
         string simPendRoot;            // simulation: a game folder with an unfinished update (real temp files)
         bool simPendReal;
 
@@ -1482,29 +1483,53 @@ namespace GammaCoop
             return r;
         }
 
+        // extra config files: one mod with only those, one with missing files too
+        static IntegrityResult SimIntegrityExtras()
+        {
+            IntegrityResult r = SimIntegrity(false);
+            r.Mode = "manifest";
+            ModProblem a = new ModProblem(), b = new ModProblem();
+            a.Name = "3DSS Ultimate Light Fixes"; a.Total = 120; a.Extra = 1;
+            a.ExtraConfigs.Add("gamedata/configs/mod_system_z_3dss_utlf_configs.ltx");
+            b.Name = "312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team"; b.Missing = 3; b.Size = 1; b.Total = 940; b.Extra = 1;
+            b.Examples.Add(@"gamedata/configs/items/weapons/groza_new_sounds.ltx (нет файла)");
+            b.Files.Add("gamedata/configs/items/weapons/groza_new_sounds.ltx"); b.Files.Add("gamedata/scripts/a.script"); b.Files.Add("gamedata/scripts/b.script"); b.Files.Add("gamedata/textures/big.dds");
+            b.ExtraConfigs.Add("gamedata/configs/mod_system_z_test.ltx");
+            r.Bad.Add(a); r.Bad.Add(b);
+            r.ExtraConfigs = 2;
+            r.CopyPath = @"C:\Users\Player\Downloads\GAMMA_Coop_report_20261126-1500.txt";
+            return r;
+        }
+
         void StartIntegrity()
         {
             PickRoot(null, delegate (string r)
             {
                 hRoot = r;
-                RunJob("Проверяю целостность модов (файлы игры только читаются)…", delegate (Job j)
-                {
-                    if (simulate) { SimWork(j, "проверка модов: 300 / 578", 800); return SimIntegrity(simIntegrityBad); }
-                    IntegrityResult res = Integrity.Run(r, null, delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; }, Log);
-                    if (res.Aborted) return null;
-                    Integrity.SaveReport(r, res, Integrity.ReportFile(r), Finder.DownloadsDir(), Log);
-                    return res;
-                }, delegate (Job j)
-                {
-                    if (j.Err != null) { ErrorPage("Проверка не получилась", j.Err); return; }
-                    IntegrityResult res = j.Res as IntegrityResult;
-                    if (res == null) { HubHome(); return; }
-                    ShowIntegrity(res);
-                });
+                RunIntegrityJob(r, null);
             });
         }
 
-        void ShowIntegrity(IntegrityResult res)
+        // the check itself; movedNote = «Перенесено N файлов в …» after [X]
+        void RunIntegrityJob(string r, string movedNote)
+        {
+            RunJob("Проверяю целостность модов (файлы игры только читаются)…", delegate (Job j)
+            {
+                if (simulate) { SimWork(j, "проверка модов: 300 / 578", 800); return simIntegrityExtras ? SimIntegrityExtras() : SimIntegrity(simIntegrityBad); }
+                IntegrityResult res = Integrity.Run(r, null, delegate (double f, string w) { j.Pct = f; j.Label = w; }, delegate () { return j.Cancel; }, Log);
+                if (res.Aborted) return null;
+                Integrity.SaveReport(r, res, Integrity.ReportFile(r), Finder.DownloadsDir(), Log);
+                return res;
+            }, delegate (Job j)
+            {
+                if (j.Err != null) { ErrorPage("Проверка не получилась", j.Err); return; }
+                IntegrityResult res = j.Res as IntegrityResult;
+                if (res == null) { HubHome(); return; }
+                ShowIntegrity(res, movedNote);
+            });
+        }
+
+        void ShowIntegrity(IntegrityResult res, string movedNote)
         {
             Log("Проверка целостности: " + res.Line() + "; плохих модов " + res.Bad.Count);
             Page p = NewPage("ЦЕЛОСТНОСТЬ МОДОВ");
@@ -1513,10 +1538,16 @@ namespace GammaCoop
                 ? "сверка со списком файлов хоста (сборка " + (res.BuildId.Length > 0 ? res.BuildId : "?") + ")"
                 : "только проверка этого компьютера — в сохранённой сборке нет списка файлов (пусть хост сохранит сборку заново: [3])";
             string stats = "модов " + res.ModsChecked + ", файлов " + res.FilesChecked + ", за " + res.Seconds.ToString("F1", Inv) + " с" + (res.NotChecked > 0 ? ", не проверено " + res.NotChecked : "");
+            List<string[]> extraItems = new List<string[]>();     // {mod, rel}
+            List<string> extraList = new List<string>();          // mod\rel
+            foreach (ModProblem em in res.Bad) foreach (string ex in em.ExtraConfigs) { extraItems.Add(new string[] { em.Name, ex }); extraList.Add(em.Name + "\\" + ex.Replace('/', '\\')); }
+            List<string> hostNames = res.HostNames();
+            string askHost = hostNames.Count > 0 ? "Попроси хоста: Сохранить моды для починки → " + string.Join(", ", hostNames.ToArray()) : "";
             if (res.Ok)
             {
                 L(p, "✓ Всё целое — не нашёл ни пропавших, ни изменённых файлов", COk);
                 LW(p, stats + " · " + how, CMuted);
+                if (movedNote != null) LW(p, movedNote, COk);
                 L(p, "", CText);
                 LW(p, "Это не значит, что игра точно не вылетит, но моды на месте и такие же, как у хоста.", CText);
             }
@@ -1524,8 +1555,15 @@ namespace GammaCoop
             {
                 L(p, "✗ Найдены проблемы в модах: " + res.Bad.Count, CBad);
                 LW(p, stats + " · " + how, CMuted);
-                List<string> names = res.BadNames();
-                LW(p, "Попроси хоста: Сохранить моды для починки → " + string.Join(", ", names.ToArray()), CWarn);
+                if (movedNote != null) LW(p, movedNote, COk);
+                if (extraItems.Count > 0)
+                {
+                    LW(p, "Лишних файлов настроек: " + extraItems.Count + " — из-за них xrRazom не пускает в игру. Кнопка [X] перенесёт их в GAMMA Coop\\removed_extras (не удаляя).", CWarn);
+                    for (int i = 0; i < extraList.Count && i < 10; i++) { p.Lines.Add("  " + extraList[i]); p.Cols.Add(CText); }   // console only: the window shows the list from the data
+                    if (extraList.Count > 10) { p.Lines.Add("  …и ещё " + (extraList.Count - 10)); p.Cols.Add(CDim); }
+                    if (!res.HasFileProblems) LW(p, "Хост не нужен: это чинится кнопкой [X] у тебя, потом я проверю моды ещё раз.", COk);
+                }
+                if (askHost.Length > 0) LW(p, askHost, CWarn);
                 if (res.CopyPath.Length > 0) L(p, "Файл для хоста: " + res.CopyPath, Tone[7]);
                 else if (res.ReportPath.Length > 0) L(p, "Отчёт: " + res.ReportPath, CMuted);
                 for (int i = 0; i < res.Bad.Count && i < 3; i++)
@@ -1537,13 +1575,52 @@ namespace GammaCoop
             }
             List<object> wbad = new List<object>();
             foreach (ModProblem bm in res.Bad) wbad.Add(Dict("name", bm.Name, "what", bm.What(), "example", bm.Examples.Count > 0 ? bm.Examples[0] : ""));
+            List<object> wlist = new List<object>();
+            for (int i = 0; i < extraList.Count && i < 10; i++) wlist.Add(extraList[i]);
             p.Data = Dict("ok", res.Ok, "stats", stats, "how", how, "bad", wbad,
-                "askHost", res.Ok ? "" : "Попроси хоста: Сохранить моды для починки → " + string.Join(", ", res.BadNames().ToArray()),
-                "copyPath", res.CopyPath, "reportPath", res.ReportPath);
-            p.Keys = res.ReportPath.Length > 0 ? "[Enter] В меню   [O] Показать отчёт" : "[Enter] В меню";
+                "askHost", res.Ok ? "" : askHost,
+                "copyPath", res.CopyPath, "reportPath", res.ReportPath,
+                "extras", extraItems.Count, "extraList", wlist, "extraMore", Math.Max(0, extraList.Count - 10), "needHost", res.HasFileProblems, "moved", movedNote ?? "");
+            if (extraItems.Count > 0) p.Data["primary"] = "X";
+            p.Keys = (extraItems.Count > 0 ? "[X] Убрать лишние файлы настроек   " : "") + (res.ReportPath.Length > 0 ? "[Enter] В меню   [O] Показать отчёт" : "[Enter] В меню");
+            if (extraItems.Count > 0) p.Hot[ConsoleKey.X] = delegate () { ConfirmExtras(res, extraItems, extraList); };
             p.OnEnter = delegate (int i) { HubHome(); };
             string rp = res.CopyPath.Length > 0 ? res.CopyPath : res.ReportPath;
             if (rp.Length > 0) p.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(rp); };
+            pg = p;
+        }
+
+        // ------------------------------------------------------------ [X] on the integrity page: extra config files out
+        void ConfirmExtras(IntegrityResult res, List<string[]> items, List<string> list)
+        {
+            string r = hRoot;
+            Page p = NewPage("ЛИШНИЕ ФАЙЛЫ НАСТРОЕК");
+            p.Kind = "extrasConfirm";
+            LW(p, "Перенесу " + Cfgs(items.Count) + " в GAMMA Coop\\removed_extras (не удаляю — можно вернуть руками), потом проверю моды снова.", CText);
+            L(p, "", CText);
+            for (int i = 0; i < list.Count && i < 20; i++) { p.Lines.Add("  " + list[i]); p.Cols.Add(CMuted); }   // console only: the window shows the list from the data
+            if (list.Count > 20) { p.Lines.Add("  …и ещё " + (list.Count - 20)); p.Cols.Add(CDim); }
+            List<object> wl = new List<object>();
+            for (int i = 0; i < list.Count && i < 20; i++) wl.Add(list[i]);
+            p.Data = Dict("count", items.Count, "list", wl, "more", Math.Max(0, list.Count - 20));
+            p.Keys = "[Enter] Убрать   [Esc] Назад";
+            p.OnEsc = delegate () { ShowIntegrity(res, null); };
+            p.OnEnter = delegate (int i)
+            {
+                if (!simulate && Finder.GameRunning()) { SetMsg("Закрой игру и Mod Organizer 2", CWarn, 6); return; }
+                RunJob("Переношу лишние файлы настроек…", delegate (Job j)
+                {
+                    if (simulate) { SimWork(j, "перенос: 1 / " + items.Count, 500); simIntegrityExtras = false; return new object[] { SimRoot + @"\GAMMA Coop\removed_extras\20261209-1530", items.Count }; }
+                    int nm;
+                    string where = Integrity.MoveExtras(r, items, Log, out nm);
+                    return new object[] { where, nm };
+                }, delegate (Job j)
+                {
+                    if (j.Err != null) { ErrorPage("Не получилось убрать лишние файлы", j.Err); return; }
+                    object[] mv = (object[])j.Res;
+                    RunIntegrityJob(r, "Перенесено " + Fls((int)mv[1]) + " в " + (string)mv[0]);
+                });
+            };
             pg = p;
         }
 
@@ -1568,7 +1645,7 @@ namespace GammaCoop
                         List<string> m = null;
                         try { m = File.Exists(path) ? Integrity.ReadReportMods(path) : null; } catch (Exception) { }
                         if (m == null || m.Count == 0) { SetMsg("Это не отчёт друга (нет списка модов)", CWarn, 5); return false; }
-                        ConfirmRepairBuild(r, m);
+                        RepairFromReport(r, path, m);
                         return true;
                     };
                     p.PathTitle = "ОТЧЁТ ДРУГА"; p.PathHint = @"Введи путь к файлу отчёта, например C:\Users\Имя\Downloads\GAMMA_Coop_report_20261126-1500.txt"; p.PathBrowse = "txt";
@@ -1615,11 +1692,97 @@ namespace GammaCoop
                     p.OnEnter = delegate (int i)
                     {
                         List<string> m = simulate ? new List<string>(new string[] { "312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team", "G.A.M.M.A. UI" }) : mods[i];
-                        ConfirmRepairBuild(r, m);
+                        RepairFromReport(r, list[i][0], m);
                     };
                     p.Keys = "[↑↓] Другой   [Enter] Собрать по этому отчёту   [P] Путь к отчёту   [M] Моды сам   [Esc] Назад";
                     pg = p;
                 });
+            });
+        }
+
+        // a report from a friend: with the machine section (Alpha 5) -> a light repair file of the needed files only; an old report -> whole mods
+        void RepairFromReport(string r, string path, List<string> mods)
+        {
+            List<RepairItem> items = null;
+            if (simulate) { if (simLightReport) items = SimRepairItems(); }
+            else { try { items = Integrity.ReadReportFiles(path); } catch (Exception e) { Log("Отчёт не прочитан как файл починки: " + e.Message); } }
+            if (items == null) ConfirmRepairBuild(r, mods);
+            else ConfirmRepairFiles(r, items);
+        }
+
+        static List<RepairItem> SimRepairItems()
+        {
+            List<RepairItem> l = new List<RepairItem>();
+            string m = "312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team";
+            foreach (string rel in new string[] { "gamedata/configs/items/weapons/groza_new_sounds.ltx", "gamedata/scripts/a.script", "gamedata/scripts/b.script", "gamedata/textures/big.dds" })
+            { RepairItem it = new RepairItem(); it.Mod = m; it.Rel = rel; l.Add(it); }
+            RepairItem x = new RepairItem(); x.Remove = true; x.Mod = "3DSS Ultimate Light Fixes"; x.Rel = "gamedata/configs/mod_system_z_3dss_utlf_configs.ltx"; l.Add(x);
+            return l;
+        }
+
+        static string Fls(int n) { return n + " " + Plural(n, "файл", "файла", "файлов"); }
+        static string Cfgs(int n) { return n + " " + Plural(n, "лишний файл настроек", "лишних файла настроек", "лишних файлов настроек"); }
+
+        static string Gb(long bytes) { return (bytes / 1073741824.0).ToString("F1", Inv); }
+
+        void ConfirmRepairFiles(string r, List<RepairItem> items)
+        {
+            RunJob("Смотрю, какие файлы нужны (файлы игры только читаются)…", delegate (Job j)
+            {
+                if (simulate)
+                {
+                    SimWork(j, "считаю файлы: 120 / 5886", 600);
+                    RepairFilePlan sp = new RepairFilePlan();
+                    foreach (RepairItem it in items)
+                    {
+                        if (it.Remove) sp.Removals.Add(new string[] { it.Mod, it.Rel });
+                        else { RepairFile f = new RepairFile(); f.Mod = it.Mod; f.Rel = it.Rel; f.Size = 1073741824L; sp.Files.Add(f); sp.Bytes += f.Size; }
+                        if (!sp.Mods.Contains(it.Mod)) sp.Mods.Add(it.Mod);
+                    }
+                    sp.WholeBytes = 38L * 1073741824L; sp.MissingOnHost = 1;
+                    return sp;
+                }
+                return Coop.PlanRepairFiles(r, items);
+            }, delegate (Job j)
+            {
+                if (j.Err != null) { ErrorPage("Не получилось посчитать файлы", j.Err); return; }
+                RepairFilePlan plan = (RepairFilePlan)j.Res;
+                if (plan.Files.Count == 0 && plan.Removals.Count == 0) { ErrorPage("Нечего собирать", "У тебя нет ни одного из файлов из этого отчёта (" + plan.MissingOnHost + " шт.) — похоже, у тебя другая версия сборки."); return; }
+                Page p = NewPage("СОХРАНИТЬ МОДЫ ДЛЯ ПОЧИНКИ");
+                p.Kind = "repairBuildConfirm";
+                LW(p, "Соберу только нужные файлы: " + Fls(plan.Files.Count) + " из " + plan.Mods.Count + " " + Plural(plan.Mods.Count, "мода", "модов", "модов") + ", ≈" + Gb(plan.Bytes) + " ГБ до сжатия (целыми модами было бы ≈" + Gb(plan.WholeBytes) + " ГБ).", CText);
+                if (plan.Removals.Count > 0) LW(p, "У друга уберу " + Cfgs(plan.Removals.Count) + ".", Tone[7]);
+                if (plan.MissingOnHost > 0) LW(p, "У тебя нет " + plan.MissingOnHost + " " + Plural(plan.MissingOnHost, "файла", "файлов", "файлов") + " из отчёта — " + Plural(plan.MissingOnHost, "его", "их", "их") + " пропущу (возможно, у тебя другая версия сборки).", CWarn);
+                L(p, "", CText);
+                LW(p, "У друга заменятся только эти файлы, остальное в его модах не трогаю. Нужен установщик Alpha 5 у друга (он обновится от тебя сам).", CMuted);
+                p.Keys = "[Enter] Собрать   [Esc] Назад";
+                p.OnEnter = delegate (int i)
+                {
+                    string outZip = Path.Combine(hRepairOut ?? Finder.DownloadsDir(), Coop.NewRepairName());
+                    RunJob("Собираю файл починки (файлы игры только читаются)…", delegate (Job k)
+                    {
+                        if (simulate) { SimWork(k, "сжимаю файлы: 400 / 5886", 800); return outZip; }
+                        Coop.BuildRepairFiles(r, plan, outZip, Log, delegate (double f, string w) { k.Pct = f; k.Label = w; }, delegate () { return k.Cancel; });
+                        return outZip;
+                    }, delegate (Job k)
+                    {
+                        if (k.Err != null) { ErrorPage("Не получилось собрать файл починки", k.Err); return; }
+                        string path = (string)k.Res;
+                        Log("Файл починки (файлы): " + path + ", файлов " + plan.Files.Count + ", модов " + plan.Mods.Count + ", убрать " + plan.Removals.Count);
+                        Page d = NewPage("ФАЙЛ ПОЧИНКИ ГОТОВ");
+                        d.Kind = "repairDone";
+                        L(d, "✓ Файл починки сохранён", COk);
+                        LW(d, path, Tone[7]);
+                        L(d, "Файлов в нём: " + plan.Files.Count + " (модов " + plan.Mods.Count + "), убрать у друга: " + plan.Removals.Count, CMuted);
+                        L(d, "", CText);
+                        LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит только эти файлы. Нужен установщик Alpha 5 (он обновится от тебя сам).", CWarn);
+                        d.Keys = "[Enter] В меню   [O] Показать файл в папке";
+                        d.OnEnter = delegate (int n) { HubHome(); };
+                        d.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(path); };
+                        pg = d;
+                    });
+                };
+                pg = p;
             });
         }
 
@@ -1660,6 +1823,56 @@ namespace GammaCoop
                 });
             };
             pg = p;
+        }
+
+        // Alpha 5 states of the hub in the simulation (their frames are not counted in hubFrames): extra config files + [X], the light repair file of [H] and [4]
+        string RunA5Sim()
+        {
+            string extrasOk = "no", xOk = "no", afterOk = "no", lightOk = "no", doneOk = "no", offerOk = "no", oldOk = "no";
+            ConsoleKeyInfo enter = Key(ConsoleKey.Enter, '\r'), esc = Key(ConsoleKey.Escape, (char)27);
+            try
+            {
+                screen = 3; pg = null; msg = null;
+                simIntegrityExtras = true;
+                HubEnter(4); ViewCheck("hub: [5] extra configs");
+                extrasOk = (pg != null && pg.Kind == "integrity" && pg.Data != null && (int)pg.Data["extras"] == 2 && (bool)pg.Data["needHost"] && ((string)pg.Data["askHost"]).Contains("312- Gunslinger") && !((string)pg.Data["askHost"]).Contains("3DSS")
+                    && (string)pg.Data["primary"] == "X" && pg.Keys.StartsWith("[X]") && string.Join("\n", pg.WText.ToArray()).Contains("xrRazom")).ToString();
+                HubKey(Key(ConsoleKey.X, 'x')); ViewCheck("hub: [5] [X] confirm");
+                xOk = (pg != null && pg.Kind == "extrasConfirm" && pg.Data != null && (int)pg.Data["count"] == 2 && pg.Keys.Contains("[Enter] Убрать")).ToString();
+                HubKey(enter); ViewCheck("hub: [5] after X");
+                afterOk = (pg != null && pg.Kind == "integrity" && (bool)pg.Data["ok"] && ((string)pg.Data["moved"]).StartsWith("Перенесено 2 файла в ") && !simIntegrityExtras).ToString();
+                HubKey(enter);
+                simIntegrityExtras = false;
+                screen = 3; pg = null;
+
+                // [H]: a report with the machine section -> the light confirm / done; the old flow stays for an old report
+                simLightReport = true;
+                HubKey(Key(ConsoleKey.H, 'h'));
+                HubKey(enter); ViewCheck("hub: [H] light confirm");
+                lightOk = (pg != null && pg.Kind == "repairBuildConfirm" && string.Join("\n", pg.WText.ToArray()).Contains("Соберу только нужные файлы: 4 файла из 2 модов") && string.Join("\n", pg.WText.ToArray()).Contains("уберу 1 лишний файл настроек")).ToString();
+                HubKey(enter); ViewCheck("hub: [H] light done");
+                doneOk = (pg != null && pg.Title == "ФАЙЛ ПОЧИНКИ ГОТОВ" && string.Join("\n", pg.WText.ToArray()).Contains("Файлов в нём: 4 (модов 2), убрать у друга: 1")).ToString();
+                HubKey(enter);
+                simLightReport = false;
+                screen = 3; pg = null;
+                HubKey(Key(ConsoleKey.H, 'h')); HubKey(enter);
+                oldOk = (pg != null && pg.Kind == "repairBuildConfirm" && string.Join("\n", pg.WText.ToArray()).Contains("Соберу файл починки из твоей игры")).ToString();
+                HubKey(esc);
+                screen = 3; pg = null;
+
+                // [4]: the offer of a light repair file
+                simRepairFile = true; simRepairLight = true;
+                HubEnter(3); ViewCheck("hub: [4] light repair file");
+                offerOk = (pg != null && pg.Title == "ФАЙЛ ПОЧИНКИ ОТ ХОСТА" && string.Join("\n", pg.WText.ToArray()).Contains("Заменю 5886 файлов в 2 модах (остальные файлы модов не трогаю), уберу 1 лишний файл настроек")).ToString();
+                HubKey(esc);
+            }
+            catch (Exception ex) { extrasOk = "ошибка " + ex.Message; }
+            finally
+            {
+                simIntegrityExtras = false; simLightReport = false; simRepairFile = false; simRepairLight = false;
+                screen = 3; pg = null; msg = null;
+            }
+            return "\"a5Hub\":\"" + extrasOk + "/" + xOk + "/" + afterOk + "/" + lightOk + "/" + doneOk + "/" + oldOk + "/" + offerOk + "\"";
         }
 
         // ------------------------------------------------------------ [G] Файл базы GAMMA для друга (host)
@@ -2271,6 +2484,7 @@ namespace GammaCoop
                         ri.Path = @"C:\Users\Player\Downloads\GAMMA_Coop_repair_20261126-1510.zip"; ri.Source = "HOST-PC"; ri.Where = "Загрузки"; ri.Size = 52428800;
                         ri.CreatedUtc = new DateTime(2026, 11, 26, 10, 10, 0, DateTimeKind.Utc);
                         ri.Mods.Add("312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team"); ri.Mods.Add("G.A.M.M.A. UI");
+                        if (simRepairLight) { ri.Light = true; ri.FileCount = 5886; ri.RemoveCount = 1; }
                         s.Add(ri);
                     }
                     return s;
@@ -2287,7 +2501,10 @@ namespace GammaCoop
                 LW(p, ri.Path, CMuted);
                 LW(p, "Моды (" + ri.Mods.Count + "): " + string.Join(", ", ri.Mods.ToArray()), Tone[7]);
                 L(p, "", CText);
-                LW(p, "Эти папки модов заменятся целиком, твои старые уйдут в резерв (GAMMA Coop\\backup).", CMuted);
+                if (ri.Light)
+                    LW(p, "Заменю " + Fls(ri.FileCount) + " в " + ri.Mods.Count + " " + Plural(ri.Mods.Count, "моде", "модах", "модах") + " (остальные файлы модов не трогаю)" + (ri.RemoveCount > 0 ? ", уберу " + Cfgs(ri.RemoveCount) : "") + "; старые файлы — в GAMMA Coop\\backup, лишние — в GAMMA Coop\\removed_extras.", CMuted);
+                else
+                    LW(p, "Эти папки модов заменятся целиком, твои старые уйдут в резерв (GAMMA Coop\\backup).", CMuted);
                 p.Keys = "[Enter] Применить файл починки   [S] Пропустить   [Esc] Назад";
                 p.OnEnter = delegate (int i) { WhenClosed(delegate () { RepairZipNow(ri); }); };
                 p.Hot[ConsoleKey.S] = delegate () { cont(); };
@@ -2639,7 +2856,7 @@ namespace GammaCoop
                 eng.Stop(); eng = null;
             }
             simRepairFile = false;
-            string mediaKeys = RunMediaSim() + ",\"hubChars\":\"" + RunCharsSim() + "\"," + RunSettingsSim() + "," + RunFuSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunA4Sim() + "," + RunUpdateSim();   // their frames are not counted in hubFrames
+            string mediaKeys = RunMediaSim() + ",\"hubChars\":\"" + RunCharsSim() + "\"," + RunSettingsSim() + "," + RunFuSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunA4Sim() + "," + RunA5Sim() + "," + RunUpdateSim();   // their frames are not counted in hubFrames
             screen = 3; pg = null; syncJobs = false;
             return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubPlay\":\"" + playOk + "\",\"hubLaunch\":\"" + launchOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"," + mediaKeys;
         }

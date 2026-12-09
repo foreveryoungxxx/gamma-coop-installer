@@ -78,7 +78,24 @@ const intData = bad => ({ ok: !bad, stats: 'модов 578, файлов 71696, 
   bad: bad ? [{ name: '312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team', what: 'нет файлов: 3, другие: 1 из 940', example: 'gamedata/configs/items/weapons/groza_new_sounds.ltx (нет файла)' },
     { name: 'G.A.M.M.A. UI', what: 'содержимое другое: 2 из 310', example: 'gamedata/configs/ui/ui_custom_msgs.xml (содержимое другое)' }] : [],
   askHost: 'Попроси хоста: Сохранить моды для починки → 312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team, G.A.M.M.A. UI',
-  copyPath: bad ? 'C:\\Users\\Player\\Downloads\\GAMMA_Coop_report_20261126-1500.txt' : '', reportPath: '' });
+  copyPath: bad ? 'C:\\Users\\Player\\Downloads\\GAMMA_Coop_report_20261126-1500.txt' : '', reportPath: '',
+  extras: 0, extraList: [], extraMore: 0, needHost: !!bad, moved: '' });
+const EXTRA_LIST = ['3DSS Ultimate Light Fixes\\gamedata\\configs\\mod_system_z_3dss_utlf_configs.ltx', '312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team\\gamedata\\configs\\mod_system_z_test.ltx'];
+const intExtrasData = self => Object.assign(intData(true), {
+  bad: self ? [{ name: '3DSS Ultimate Light Fixes', what: 'лишние файлы настроек: 1', example: '' }]
+    : [{ name: '3DSS Ultimate Light Fixes', what: 'лишние файлы настроек: 1', example: '' },
+      { name: '312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team', what: 'нет файлов: 3, другой размер: 1, лишние файлы настроек: 1', example: 'gamedata/configs/items/weapons/groza_new_sounds.ltx (нет файла)' }],
+  askHost: self ? '' : 'Попроси хоста: Сохранить моды для починки → 312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team',
+  extras: self ? 1 : 2, extraList: self ? EXTRA_LIST.slice(0, 1) : EXTRA_LIST.slice(), extraMore: 0, needHost: !self, primary: 'X' });
+const integrityExtrasPage = self => page('integrity', 'ЦЕЛОСТНОСТЬ МОДОВ', { sub: 'Есть что чинить', data: intExtrasData(self),
+  lines: [L(self ? '✗ Найдены проблемы в модах: 1' : '✗ Найдены проблемы в модах: 2', 'bad'), L('Лишних файлов настроек: ' + (self ? 1 : 2) + ' — из-за них xrRazom не пускает в игру. Кнопка [X] перенесёт их в GAMMA Coop\\removed_extras (не удаляя).', 'warn')].concat(self ? [L('Хост не нужен: это чинится кнопкой [X] у тебя, потом я проверю моды ещё раз.', 'ok')] : []),
+  keys: [K('O', 'Показать отчёт'), K('Enter', 'В меню'), K('X', 'Убрать лишние файлы настроек', { primary: true })] });
+const extrasConfirmPage = () => page('extrasConfirm', 'ЛИШНИЕ ФАЙЛЫ НАСТРОЕК', { sub: 'Лишние файлы настроек', data: { count: 2, list: EXTRA_LIST.slice(), more: 0 },
+  lines: [L('Перенесу 2 лишних файла настроек в GAMMA Coop\\removed_extras (не удаляю — можно вернуть руками), потом проверю моды снова.')],
+  keys: [K('Esc', 'Назад'), K('Enter', 'Убрать', { primary: true })] });
+const integrityAfterXPage = () => page('integrity', 'ЦЕЛОСТНОСТЬ МОДОВ', { sub: 'Всё на месте', data: Object.assign(intData(false), { moved: 'Перенесено 2 файла в D:\\GAMES\\STALKER_GAMMA\\GAMMA Coop\\removed_extras\\20261209-1530' }),
+  lines: [L('✓ Всё целое — не нашёл ни пропавших, ни изменённых файлов', 'ok'), L('Перенесено 2 файла в D:\\GAMES\\STALKER_GAMMA\\GAMMA Coop\\removed_extras\\20261209-1530', 'ok')],
+  keys: [K('Enter', 'В меню', { primary: true })] });
 const integrityPage = bad => page('integrity', 'ЦЕЛОСТНОСТЬ МОДОВ', { sub: bad ? 'Есть что чинить' : 'Всё на месте', data: intData(bad),
   lines: [L(bad ? '✗ Найдены проблемы в модах: 2' : '✓ Всё целое — не нашёл ни пропавших, ни изменённых файлов', bad ? 'bad' : 'ok')],
   keys: bad ? [K('O', 'Показать отчёт'), K('Enter', 'В меню', { primary: true })] : [K('Enter', 'В меню', { primary: true })] });
@@ -88,6 +105,11 @@ const repairConfirmPage = () => page('repairConfirm', 'ПОЧИНИТЬ КООП
 const repairOfferPage = () => page('repairOffer', 'ФАЙЛ ПОЧИНКИ ОТ ХОСТА', { sub: 'Хост прислал файл с модами',
   lines: [L('Нашёл файл починки: 26.11.2026 15:10 · с HOST-PC · Загрузки · 61.4 МБ'), L('C:\\Users\\Player\\Downloads\\GAMMA_Coop_repair_20261126-1510.zip', 'muted'),
     L('Моды (2): 312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team, G.A.M.M.A. UI', 'accent'), L('', 'text'), L('Эти папки модов заменятся целиком, твои старые уйдут в резерв (GAMMA Coop\\backup).', 'muted')],
+  keys: [K('Esc', 'Назад'), K('S', 'Пропустить'), K('Enter', 'Применить файл починки', { primary: true })] });
+const repairOfferLightPage = () => page('repairOffer', 'ФАЙЛ ПОЧИНКИ ОТ ХОСТА', { sub: 'Хост прислал файл с модами',
+  lines: [L('Нашёл файл починки: 26.11.2026 15:10 · с HOST-PC · Загрузки · 2150.4 МБ'), L('C:\\Users\\Player\\Downloads\\GAMMA_Coop_repair_20261126-1510.zip', 'muted'),
+    L('Моды (64): 312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team, G.A.M.M.A. UI, …', 'accent'), L('', 'text'),
+    L('Заменю 5886 файлов в 64 модах (остальные файлы модов не трогаю), уберу 1 лишний файл настроек; старые файлы — в GAMMA Coop\\backup, лишние — в GAMMA Coop\\removed_extras.', 'muted')],
   keys: [K('Esc', 'Назад'), K('S', 'Пропустить'), K('Enter', 'Применить файл починки', { primary: true })] });
 const pendingPage = () => page('pending', 'ОБНОВЛЕНИЕ НЕ ЗАКОНЧЕНО', { sub: 'Прошлый запуск оборвался',
   lines: [L('Прошлое обновление G.A.M.M.A. оборвалось (2026-11-26 14:12): часть модов может остаться наполовину заменённой — игра тогда вылетает с ошибкой вроде «Can\'t find include file».', 'warn'), L('', 'text'),
@@ -279,6 +301,15 @@ const repairBuildConfirmPage = () => page('repairBuildConfirm', 'СОХРАНИ�
   lines: [L('Соберу файл починки из твоей игры (только чтение) — моды (2):'), L('312- Gunslinger Guns for Anomaly - Teivazcz & Gunslinger Team, G.A.M.M.A. UI', 'accent'), L('', 'text'),
     L('У друга эти папки модов целиком заменятся твоими (его старые уйдут в резерв). Настройки MCM тоже станут как у тебя, но клавиши MCM у друга останутся свои.', 'muted')],
   keys: [K('Esc', 'Назад'), K('Enter', 'Собрать', { primary: true })] });
+const repairBuildConfirmLightPage = () => page('repairBuildConfirm', 'СОХРАНИТЬ МОДЫ ДЛЯ ПОЧИНКИ', { sub: 'Проверь список модов',
+  lines: [L('Соберу только нужные файлы: 5886 файлов из 64 модов, ≈4.1 ГБ до сжатия (целыми модами было бы ≈38.0 ГБ).'), L('У друга уберу 1 лишний файл настроек.', 'accent'),
+    L('У тебя нет 2 файлов из отчёта — их пропущу (возможно, у тебя другая версия сборки).', 'warn'), L('', 'text'),
+    L('У друга заменятся только эти файлы, остальное в его модах не трогаю. Нужен установщик Alpha 5 у друга (он обновится от тебя сам).', 'muted')],
+  keys: [K('Esc', 'Назад'), K('Enter', 'Собрать', { primary: true })] });
+const repairDoneLightPage = () => page('repairDone', 'ФАЙЛ ПОЧИНКИ ГОТОВ', { sub: 'Можно отправлять другу',
+  lines: [L('✓ Файл починки сохранён', 'ok'), L('C:\\Users\\Player\\Downloads\\GAMMA_Coop_repair_20261126-1510.zip', 'accent'), L('Файлов в нём: 5886 (модов 64), убрать у друга: 1', 'muted'), L('', 'text'),
+    L('Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит только эти файлы. Нужен установщик Alpha 5 (он обновится от тебя сам).', 'warn')],
+  keys: [K('O', 'Показать файл в папке'), K('Enter', 'В меню', { primary: true })] });
 const repairDonePage = () => page('repairDone', 'ФАЙЛ ПОЧИНКИ ГОТОВ', { sub: 'Можно отправлять другу',
   lines: [L('✓ Файл починки сохранён', 'ok'), L('C:\\Users\\Player\\Downloads\\GAMMA_Coop_repair_20261126-1510.zip', 'accent'), L('Модов в нём: 2', 'muted'), L('', 'text'),
     L('Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит эти моды.', 'warn')],
@@ -566,6 +597,8 @@ const F = {
   savedRename: () => { M.editCtx = renameCtx(); return pageSnap(savedPage('GAMMA Coop'), { edit: editSpec('ПЕРЕИМЕНОВАТЬ ПРОФИЛЬ «GAMMA Coop»', 'Латиница, цифры, пробел, . - _ ( ). Mod Organizer должен быть закрыт. Сборка не меняется.', 'Имя:', null, 'GAMMA Coop') }); },
   repairConfirm: () => pageSnap(repairConfirmPage()), repairOffer: () => pageSnap(repairOfferPage()), pending: () => pageSnap(pendingPage()),
   integrityOk: () => pageSnap(integrityPage(false)), integrityBad: () => pageSnap(integrityPage(true)),
+  integrityExtras: () => pageSnap(integrityExtrasPage(false)), integrityExtrasSelf: () => pageSnap(integrityExtrasPage(true)), extrasConfirm: () => pageSnap(extrasConfirmPage()), integrityAfterX: () => pageSnap(integrityAfterXPage()),
+  repairOfferLight: () => pageSnap(repairOfferLightPage()), repairBuildConfirmLight: () => pageSnap(repairBuildConfirmLightPage()), repairDoneLight: () => pageSnap(repairDoneLightPage()),
   install: fixInstall('new'), installResume: fixInstall('resume'), installFail: fixInstall('fail'),
   installDone: () => { instInit('done'); M.name = 'install'; M.inst.checks.forEach((c, i) => Object.assign(c, { status: CHK[i][2], text: CHK[i][3] })); return installSnap(); },
   installPath: () => { instInit('new'); M.name = 'install'; M.inst.checks.forEach((c, i) => Object.assign(c, { status: CHK[i][2], text: CHK[i][3] })); M.editCtx = installPathCtx(); return Object.assign(installSnap(), { edit: editSpec('ПАПКА', 'Введи полный путь к папке, например D:\\GAMES\\STALKER_GAMMA (без пробелов и русских букв)', 'Папка:', 'folder', ROOT) }); },
@@ -592,8 +625,8 @@ const GROUPS = [
   ['Загрузка сборки', [['jobFind', 'ЖДИ: поиск сборки'], ['jobIndeterminate', 'ЖДИ: без процентов'], ['rootList', 'Несколько папок'], ['askRoot', 'Папка не найдена (диалог)'], ['buildList', 'Список сборок'], ['buildListEmpty', 'Сборок нет'], ['buildPathEdit', 'Свой путь к файлу'],
     ['diff', 'Что изменится (база другая)'], ['diffClean', 'Что изменится (чисто)'], ['diffNoList', 'Что изменится (без списка модов)'], ['same', 'Уже актуально'], ['sameGamma', 'Актуально, но база другая'], ['fullSync', 'Полная синхронизация'], ['closeGame', 'Закрой игру']]],
   ['Сохранение', [['profilePick', 'Выбор профиля'], ['jobSave', 'ЖДИ: сборка'], ['saved', 'Сборка готова'], ['savedRename', 'Переименовать профиль']]],
-  ['Починка', [['repairConfirm', 'Починить кооп'], ['repairOffer', 'Файл починки от хоста'], ['pending', 'Обновление не закончено']]],
-  ['Целостность', [['integrityOk', 'Всё целое'], ['integrityBad', 'Найдены проблемы']]],
+  ['Починка', [['repairConfirm', 'Починить кооп'], ['repairOffer', 'Файл починки от хоста'], ['repairOfferLight', 'Файл починки от хоста: только файлы'], ['pending', 'Обновление не закончено']]],
+  ['Целостность', [['integrityOk', 'Всё целое'], ['integrityBad', 'Найдены проблемы'], ['integrityExtras', 'Лишние файлы настроек'], ['integrityExtrasSelf', 'Лишние файлы настроек: хост не нужен'], ['extrasConfirm', 'Убрать лишние файлы: подтверждение'], ['integrityAfterX', 'После [X]: всё целое']]],
   ['Добавить мод', [['addModPick', 'Выбор архива'], ['addModPickEmpty', 'Архивов в Загрузках нет'], ['addModChoose', 'Несколько вариантов'], ['addModName', 'Имя мода (диалог)'], ['addModConfirm', 'Проверь и установи'], ['addModConfirmReplace', 'Установка с заменой'],
     ['addModExists', 'Такой мод уже есть'], ['addModFomod', 'FOMOD: ставить через MO2'], ['addModDoneHost', 'Готово (хост)'], ['addModDoneFriend', 'Готово (друг)']]],
   ['Установка', [['install', 'Шаг 1 (проверки идут)'], ['installDone', 'Шаг 1 (проверки готовы)'], ['installFail', 'Шаг 1 (проблемы)'], ['installResume', 'Шаг 1 (продолжить)'], ['installPath', 'Смена папки'], ['consent', 'Согласие']]],
@@ -606,7 +639,7 @@ const GROUPS = [
   ['Обновление и запуск', [['homeUpdate', 'Главная: вышла новая версия'], ['homeTeamOffline', 'Главная: лаунчер не запущен'], ['selfUpdate', 'Обновить установщик?'], ['selfUpdateJob', 'Обновляю…'], ['settingsFriend', 'Настройки: друг'], ['settingsScale', 'Настройки: масштаб 130 %'], ['settingsMo2', 'Настройки: Mod Organizer + рендер'], ['rendererPick', 'Выбор рендера']]],
   ['Настройки и переезд', [['settings', 'Общие настройки (роль не задана)'], ['settingsRoleHost', 'Настройки: роль «Хост»'], ['settingsRoleFriend', 'Настройки: роль «Друг»'], ['settingsNoGame', 'Настройки: игры нет'], ['moveCheckBad', 'Проверка: есть красные пункты'], ['moveCheckSame', 'Проверка: тот же диск'], ['moveCheckCopy', 'Проверка: другой диск'], ['moveProgress', 'Переезд: копирование'], ['moveProgressRename', 'Переезд: переименование'],
     ['movePending', 'Не закончен: копирование'], ['movePendingFinish', 'Не закончен: осталось удалить старую'], ['movePendingConfirm', 'Не закончен: подтвердить отмену'], ['moveDone', 'Игра переехала']]],
-  ['Для хоста', [['repairHelper', 'Отчёты друзей'], ['repairHelperEmpty', 'Отчётов нет'], ['repairModsEdit', 'Выбрать моды сам'], ['repairBuildConfirm', 'Собрать файл починки'], ['repairDone', 'Файл починки готов'], ['basePlan', 'База G.A.M.M.A.: план'], ['basePlanWarn', 'База G.A.M.M.A.: часть пропущена'], ['baseDone', 'Файл базы готов']]],
+  ['Для хоста', [['repairHelper', 'Отчёты друзей'], ['repairHelperEmpty', 'Отчётов нет'], ['repairModsEdit', 'Выбрать моды сам'], ['repairBuildConfirm', 'Собрать файл починки'], ['repairBuildConfirmLight', 'Собрать только нужные файлы'], ['repairDone', 'Файл починки готов'], ['repairDoneLight', 'Файл готов: только нужные файлы'], ['basePlan', 'База G.A.M.M.A.: план'], ['basePlanWarn', 'База G.A.M.M.A.: часть пропущена'], ['baseDone', 'Файл базы готов']]],
   ['Служебные', [['reinstallConfirm', 'Переустановка: игра уже стоит'], ['stuckLoad', 'Загрузка поверх незаконченной установки'], ['progModdbLimit', 'Ошибка: ModDB ограничил загрузки'], ['error', 'Ошибка'], ['info', 'Сообщение'], ['gfxSaved', 'Графика сохранена'], ['unknownKind', 'Неизвестный вид (общий шаблон)']]],
 ];
 
@@ -775,7 +808,17 @@ const KEY = {
     if (k === 'Esc') { go('home'); return true; }
     return false;
   },
-  integrity(k) { if (k === 'O') { toast('Открыл отчёт в папке (в макете — только сообщение)', 'muted'); return true; } if (k === 'Enter' || k === 'Esc') { go('home'); return true; } return false; },
+  integrity(k) {
+    if (k === 'O') { toast('Открыл отчёт в папке (в макете — только сообщение)', 'muted'); return true; }
+    if (k === 'X' && M.cur.page.data && M.cur.page.data.extras > 0) { go('extrasConfirm'); return true; }
+    if (k === 'Enter' || k === 'Esc') { go('home'); return true; }
+    return false;
+  },
+  extrasConfirm(k) {
+    if (k === 'Enter') { runJob('Переношу лишние файлы настроек…', 'перенос: 1 / 2', 1200, () => go('integrityAfterX'), 'extrasConfirm'); return true; }
+    if (k === 'Esc') { go('integrityExtras'); return true; }
+    return false;
+  },
   install(k) {
     const m = M.inst;
     if (m.consent) {
@@ -964,7 +1007,7 @@ const KEY = {
   },
 };
 const KEY_BY_KIND = { settings: 'settings', moveCheck: 'moveCheck', moveDone: 'moveDone', movePending: 'movePending', playProfile: 'playProfile', buildList: 'buildList', diff: 'diff', same: 'same', fullSync: 'fullSync', closeGame: 'closeGame', profilePick: 'profilePick', saved: 'saved', repairConfirm: 'repairConfirm', repairOffer: 'repairOffer', pending: 'pending',
-  integrity: 'integrity', keys: 'keys', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', repairHelper: 'repairHelper', repairBuildConfirm: 'repairBuildConfirm', repairDone: 'repairDone', basePlan: 'basePlan', baseDone: 'baseDone',
+  integrity: 'integrity', extrasConfirm: 'extrasConfirm', keys: 'keys', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', repairHelper: 'repairHelper', repairBuildConfirm: 'repairBuildConfirm', repairDone: 'repairDone', basePlan: 'basePlan', baseDone: 'baseDone',
   team: 'generic', achievements: 'generic', confirm: 'generic', selfUpdate: 'generic', rendererPick: 'generic',
   addModPick: 'addMod', addModChoose: 'addMod', addModConfirm: 'addMod', addModExists: 'addMod', addModFomod: 'addMod', addModDone: 'addMod',
   rootList: 'generic', askRoot: 'generic', error: 'generic', info: 'generic', mystery: 'generic' };

@@ -114,7 +114,7 @@ namespace GammaCoop
             { "keys", "Управление игры и MCM" }, { "gfx", "Пока не нажмёшь «Сохранить», в файлы игры ничего не пишется" }, { "playProfile", "С каким профилем Mod Organizer открывается игра" },
             { "addModPick", "Архив мода: из «Загрузок» или свой файл" }, { "addModChoose", "В архиве несколько вариантов" }, { "addModConfirm", "Проверь, что поставлю" }, { "addModExists", "Такой мод уже стоит" },
             { "addModFomod", "Мод ставится через Mod Organizer" }, { "addModDone", "Мод лежит первым в списке профиля" },
-            { "repairHelper", "Для хоста: файл починки по отчёту друга" }, { "repairBuildConfirm", "Проверь список модов" }, { "repairDone", "Можно отправлять другу" },
+            { "repairHelper", "Для хоста: файл починки по отчёту друга" }, { "repairBuildConfirm", "Проверь список модов" }, { "extrasConfirm", "Лишние файлы настроек" }, { "repairDone", "Можно отправлять другу" },
             { "team", "Друзья, их моды и конфликты" }, { "achievements", "Прогресс, как в Steam" }, { "confirm", "Подтверди" }, { "selfUpdate", "Новая версия установщика и лаунчера" }, { "rendererPick", "Каким запуском открывать игру" },
             { "basePlan", "Для хоста: база G.A.M.M.A. одним файлом" }, { "baseDone", "Можно отправлять другу" }, { "info", "Готово" }, { "error", "Ничего не поменялось" } };
 
@@ -212,7 +212,7 @@ namespace GammaCoop
                 keys = xMode == 1 ? new List<object> { KeyBtn("Esc", "Выйти без сохранения", false, false), KeyBtn("S", "Сохранить", true, false) }
                     : new List<object> { KeyBtn("Esc", "Назад", false, false), KeyBtn("R", "Сброс", false, false), KeyBtn("S", "Сохранить", true, false) };
             }
-            else keys = ParseKeys(p.Keys, p.Kind == "saved" ? "S" : (p.Kind == "team" && p.Data != null ? (string)p.Data["primary"] : null));
+            else keys = ParseKeys(p.Keys, p.Kind == "saved" ? "S" : ((p.Kind == "team" || p.Kind == "integrity") && p.Data != null && p.Data.ContainsKey("primary") ? (string)p.Data["primary"] : null));
             if (p.Kind == "integrity" && p.Data != null) sub = (bool)p.Data["ok"] ? "Всё на месте" : "Есть что чинить";
             Dictionary<string, object> r = Dict("kind", p.Kind, "title", p.Title, "sub", sub, "lines", lines, "items", items, "sel", sel, "detail", detail, "keys", keys, "data", data);
             return r;
@@ -355,9 +355,11 @@ namespace GammaCoop
             new string[] { "hub: [2] diff", "hub/diff" },
             new string[] { "hub: [2] full sync", "hub/fullSync" },
             new string[] { "hub: [4] repair confirm", "hub/repairConfirm" },
-            new string[] { "hub: [4] repair file from the host", "hub/repairOffer" }, new string[] { "hub: [4] repair file applied", "progress/" },
+            new string[] { "hub: [4] repair file from the host", "hub/repairOffer" }, new string[] { "hub: [4] light repair file", "hub/repairOffer" }, new string[] { "hub: [4] repair file applied", "progress/" },
+            new string[] { "hub: [5] [X] confirm", "hub/extrasConfirm" },
             new string[] { "hub: [5]", "hub/integrity" },
             new string[] { "hub: [H] friend", "hub/repairHelper" }, new string[] { "hub: [H] confirm", "hub/repairBuildConfirm" }, new string[] { "hub: [H] repair file saved", "hub/repairDone" },
+            new string[] { "hub: [H] light confirm", "hub/repairBuildConfirm" }, new string[] { "hub: [H] light done", "hub/repairDone" },
             new string[] { "hub: [G] base file confirm", "hub/basePlan" }, new string[] { "hub: [G] base file saved", "hub/baseDone" },
             new string[] { "hub: [K]", "hub/keys" },
             new string[] { "hub: [V] graphics saved", "hub/info" }, new string[] { "hub: [V]", "hub/gfx" },
@@ -396,7 +398,9 @@ namespace GammaCoop
                     if (Cnt(pd["keys"]) == 0) ViewFail(label, "у страницы " + kind + " нет кнопок");
                     Dictionary<string, object> pdata = pd["data"] as Dictionary<string, object>;
                     if ((kind == "keys" || kind == "gfx") && (pdata == null || Cnt(pdata["rows"]) == 0)) ViewFail(label, kind + ": нет строк");
-                    if (kind == "integrity" && pdata != null && (bool)pdata["ok"] != (label.IndexOf("all fine", StringComparison.Ordinal) >= 0)) ViewFail(label, "integrity ok не тот");
+                    if (kind == "integrity" && pdata != null && (bool)pdata["ok"] != (label.IndexOf("all fine", StringComparison.Ordinal) >= 0 || label.IndexOf("after X", StringComparison.Ordinal) >= 0)) ViewFail(label, "integrity ok не тот");
+                    if (kind == "integrity" && pdata != null && label.IndexOf("extra configs", StringComparison.Ordinal) >= 0 && (Cnt(pdata["extraList"]) == 0 || (string)pdata["primary"] != "X")) ViewFail(label, "integrity: нет лишних файлов настроек");
+                    if (kind == "extrasConfirm" && (pdata == null || Cnt(pdata["list"]) == 0)) ViewFail(label, "extrasConfirm: нет списка");
                     if (kind == "shots" && (pdata == null || Cnt(pdata["files"]) != 4)) ViewFail(label, "shots: файлов " + (pdata == null ? -1 : Cnt(pdata["files"])));
                     if (kind == "chars" && (pdata == null || ((string)pdata["state"]).Length == 0 || ((string)pdata["state"] == "list") != (Cnt(pdata["chars"]) > 0))) ViewFail(label, "chars: нет данных");
                     if (kind == "logs")

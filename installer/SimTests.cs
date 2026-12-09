@@ -105,6 +105,13 @@ namespace GammaCoop
             WF(h, @"GAMMA\mods\ModB\gamedata\extra.txt", "extra");
             IntegrityResult ok2 = Integrity.CheckManifest(h, m, null, null);
             if (!ok2.Ok || ok2.Extra != 1) return TFail("meta.ini / лишний файл не должны ломать проверку: " + ok2.Line() + " extra " + ok2.Extra);
+            // an extra file under gamedata\configs\ does (xrRazom fingerprints every config)
+            string xcfg = Path.Combine(h, @"GAMMA\mods\ModB\gamedata\configs\mod_system_z_x.ltx");
+            WF(h, @"GAMMA\mods\ModB\gamedata\configs\mod_system_z_x.ltx", "x=1\r\n");
+            IntegrityResult okc = Integrity.CheckManifest(h, m, null, null);
+            ModProblem bc = Find(okc, "ModB");
+            if (okc.Ok || okc.ExtraConfigs != 1 || bc == null || bc.ExtraConfigs.Count != 1 || bc.NeedsHost) return TFail("лишний файл настроек не сделал проверку проблемной: " + okc.Line() + " настроек " + okc.ExtraConfigs);
+            File.Delete(xcfg);
             // break four mods in four different ways
             File.Delete(Path.Combine(h, @"GAMMA\mods\ModA\gamedata\configs\inc_a.ltx"));
             using (FileStream fs = new FileStream(Path.Combine(h, @"GAMMA\mods\ModB\gamedata\textures\big.dds"), FileMode.Append)) fs.WriteByte(1);
@@ -175,6 +182,340 @@ namespace GammaCoop
             if (!inBackup) return TFail("старый мод не лежит в резерве");
             if (!Coop.RepairApplied(friend, zip)) return TFail("применённый файл не записан в applied_repairs.txt");
             return "OK";
+        }
+
+        // ------------------------------------------------------------ Alpha 5: light repair + extra config files
+        // like TreeSig, but through \\?\ paths (deep files); the installer's own folder is left out
+        static Dictionary<string, string> TreeSigL(string dir)
+        {
+            Dictionary<string, string> r = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string pre = new DirectoryInfo(dir).FullName.TrimEnd('\\') + "\\";
+            foreach (FileInfo fi in new DirectoryInfo(LongPath.P(pre.TrimEnd('\\'))).EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                string rel = LongPath.Strip(fi.FullName).Substring(pre.Length);
+                if (rel.StartsWith(@"GAMMA Coop\", StringComparison.OrdinalIgnoreCase)) continue;
+                using (SHA1 h = SHA1.Create())
+                using (FileStream fs = new FileStream(LongPath.P(LongPath.Strip(fi.FullName)), FileMode.Open, FileAccess.Read))
+                {
+                    StringBuilder sb = new StringBuilder();
+                    foreach (byte x in h.ComputeHash(fs)) sb.Append(x.ToString("x2"));
+                    r[rel] = fi.Length + ":" + sb;
+                }
+            }
+            return r;
+        }
+
+        static void WBL(string file, byte[] data)
+        {
+            Directory.CreateDirectory(LongPath.P(LongPath.Parent(file)));
+            File.WriteAllBytes(LongPath.P(file), data);
+        }
+
+        static byte[] RBL(string file) { return File.ReadAllBytes(LongPath.P(file)); }
+
+        static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        static byte[] Rnd(int n, int seed) { byte[] b = new byte[n]; new Random(seed).NextBytes(b); return b; }
+
+        // host: ModA has 5 more scripts. friend (MakeTree + damage): ModA lacks them, ModB big.dds is one byte longer + extra texture x.dds,
+        // ModC has an extra config, ModD d.ltx has other text
+        static void A5Fixture(string tmp, string name, out string host, out string friend, out FileManifest m)
+        {
+            host = Path.Combine(tmp, name + "_host"); friend = Path.Combine(tmp, name + "_friend");
+            MakeTree(host); MakeTree(friend);
+            for (int i = 1; i <= 5; i++) WF(host, @"GAMMA\mods\ModA\gamedata\scripts\f" + i + ".script", "print(" + i + ")\r\n");
+            m = Integrity.ParseManifest(Integrity.BuildManifestText(Path.Combine(host, "GAMMA"), Integrity.EnabledMods(Path.Combine(host, @"GAMMA\profiles\G.A.M.M.A\modlist.txt")), null, null, null));
+            using (FileStream fs = new FileStream(Path.Combine(friend, @"GAMMA\mods\ModB\gamedata\textures\big.dds"), FileMode.Append)) fs.WriteByte(1);
+            WF(friend, @"GAMMA\mods\ModB\gamedata\textures\x.dds", "xx");
+            WF(friend, @"GAMMA\mods\ModC\gamedata\configs\mod_system_z_test.ltx", "x=1\r\n");
+            WF(friend, @"GAMMA\mods\ModD\gamedata\d.ltx", "value=BBBB\r\n");
+        }
+
+        const string A5Cfg = "gamedata/configs/mod_system_z_test.ltx";
+
+        static string A5Join(List<RepairItem> l)
+        {
+            List<string> s = new List<string>();
+            foreach (RepairItem it in l) s.Add((it.Remove ? "-" : "+") + it.Mod + "|" + it.Rel);
+            s.Sort(StringComparer.Ordinal);
+            return string.Join(";", s.ToArray());
+        }
+
+        string TestA5Report(string tmp)
+        {
+            string host, friend; FileManifest m;
+            A5Fixture(tmp, "a5r", out host, out friend, out m);
+            IntegrityResult res = Integrity.CheckManifest(friend, m, null, null);
+            ModProblem a = Find(res, "ModA"), b = Find(res, "ModB"), c = Find(res, "ModC"), d = Find(res, "ModD");
+            if (res.Ok || res.Bad.Count != 4 || a == null || b == null || c == null || d == null) return TFail("плохих модов " + res.Bad.Count);
+            if (a.Files.Count != 5 || a.Missing != 5 || a.Examples.Count != 3) return TFail("ModA: файлов " + a.Files.Count + ", примеров " + a.Examples.Count + " (надо 5 и 3)");
+            if (b.Files.Count != 1 || b.Size != 1 || b.ExtraConfigs.Count != 0 || b.Extra != 1) return TFail("ModB: размер " + b.Size + ", лишние настройки " + b.ExtraConfigs.Count + ", лишних " + b.Extra);
+            if (c.ExtraConfigs.Count != 1 || c.ExtraConfigs[0] != A5Cfg || c.Files.Count != 0 || c.NeedsHost || !c.What().Contains("лишние файлы настроек: 1")) return TFail("ModC: лишних настроек " + c.ExtraConfigs.Count + " / " + c.What());
+            if (d.Files.Count != 1 || d.Hash != 1) return TFail("ModD: " + d.What());
+            if (res.ExtraConfigs != 1 || res.Extra != 2 || !res.HasFileProblems) return TFail("итог: настроек " + res.ExtraConfigs + ", лишних " + res.Extra);
+            if (string.Join(",", res.HostNames().ToArray()) != "ModA,ModB,ModD") return TFail("имена для хоста: " + string.Join(",", res.HostNames().ToArray()));
+            // a lone extra config alone makes the check fail; the texture alone does not (TestIntegrity)
+            string rep = Path.Combine(tmp, @"a5r_out\integrity_report.txt"), dl = Path.Combine(tmp, "a5r_dl");
+            Integrity.SaveReport(friend, res, rep, dl, null);
+            string[] cp = Directory.Exists(dl) ? Directory.GetFiles(dl, "GAMMA_Coop_report_*.txt") : new string[0];
+            if (!File.Exists(rep) || cp.Length != 1) return TFail("отчёт или копия не записаны");
+            string txt = File.ReadAllText(cp[0], Encoding.UTF8);
+            if (!txt.Contains("xrRazom")) return TFail("в отчёте нет «xrRazom»");
+            int iB = txt.IndexOf(Integrity.ReportBegin), iE = txt.IndexOf(Integrity.ReportEnd), iX = txt.IndexOf(Integrity.ExtrasBegin), iF = txt.IndexOf(Integrity.FilesBegin);
+            if (iB < 0 || iE < iB || iX < iE || iF < iX) return TFail("порядок разделов: " + iB + " " + iE + " " + iX + " " + iF);
+            if (!txt.Contains(@"ModC\gamedata\configs\mod_system_z_test.ltx") || !txt.Contains(@"+ ModA\gamedata\scripts\f5.script") || !txt.Contains(@"- ModC\gamedata\configs\mod_system_z_test.ltx")) return TFail("в отчёте нет строк файлов");
+            List<RepairItem> items = Integrity.ReadReportFiles(cp[0]);
+            string want = "+ModA|gamedata/scripts/f1.script;+ModA|gamedata/scripts/f2.script;+ModA|gamedata/scripts/f3.script;+ModA|gamedata/scripts/f4.script;+ModA|gamedata/scripts/f5.script;"
+                + "+ModB|gamedata/textures/big.dds;+ModD|gamedata/d.ltx;-ModC|" + A5Cfg;
+            List<string> w = new List<string>(want.Split(';'));
+            w.Sort(StringComparer.Ordinal);
+            if (items == null || A5Join(items) != string.Join(";", w.ToArray())) return TFail("список файлов из отчёта: " + (items == null ? "null" : A5Join(items)));
+            List<string> names = Integrity.ReadReportMods(cp[0]);
+            if (string.Join(",", names.ToArray()) != "ModA,ModB,ModC,ModD") return TFail("ReadReportMods: " + string.Join(",", names.ToArray()));
+            // a mod whose data root is configs\ (no gamedata\): an extra configs\ file counts; with a gamedata\ beside it, it does not
+            string r3 = Path.Combine(tmp, "a5r_root");
+            WF(r3, @"GAMMA\mods\ModX\configs\a.ltx", "abc");
+            WF(r3, @"GAMMA\mods\ModX\configs\b.ltx", "abc");
+            WF(r3, @"GAMMA\mods\ModX\other\c.txt", "abc");
+            IntegrityResult x1 = Integrity.CheckManifest(r3, Integrity.ParseManifest("GCFM 1\nM\tModX\nF\t3\t-\tconfigs/a.ltx\nE\t1\n"), null, null);
+            if (x1.Bad.Count != 1 || x1.Bad[0].ExtraConfigs.Count != 1 || x1.Bad[0].ExtraConfigs[0] != "configs/b.ltx") return TFail("configs\\ как корень данных: " + x1.Bad.Count);
+            IntegrityResult x2 = Integrity.CheckManifest(r3, Integrity.ParseManifest("GCFM 1\nM\tModX\nF\t3\t-\tconfigs/a.ltx\nF\t3\t-\tgamedata/z.txt\nE\t2\n"), null, null);
+            if (x2.ExtraConfigs != 0) return TFail("configs\\ рядом с gamedata\\ не корень данных: " + x2.ExtraConfigs);
+            return "OK";
+        }
+
+        string TestA5OldReport(string tmp)
+        {
+            string f = Path.Combine(tmp, "a5_old_report.txt");
+            File.WriteAllText(f, "G.A.M.M.A. Coop — проверка целостности\r\nДата: 01.12.2026 10:00\r\n\r\n" + Integrity.ReportBegin + "\r\nModA\r\nModB\r\n" + Integrity.ReportEnd + "\r\n\r\nПодробности:\r\n  ModA — нет файлов: 1\r\n", new UTF8Encoding(true));
+            if (Integrity.ReadReportFiles(f) != null) return TFail("старый отчёт дал список файлов");
+            List<string> mods = Integrity.ReadReportMods(f);
+            if (string.Join(",", mods.ToArray()) != "ModA,ModB") return TFail("старый отчёт: моды " + string.Join(",", mods.ToArray()));
+            // a hostile new report: only the good line survives
+            string g = Path.Combine(tmp, "a5_bad_report.txt");
+            File.WriteAllText(g, Integrity.ReportBegin + "\r\nModA\r\n" + Integrity.ReportEnd + "\r\n" + Integrity.FilesBegin + "\r\n+ ModA\\..\\x.txt\r\n+ ModA\\a/b.txt\r\n* ModA\\z.txt\r\n+ Bad:Mod\\x.txt\r\n+ " + Coop.McmModName + "\\gamedata\\configs\\axr_options.ltx\r\n"
+                + "+ ModA\\C:\\x.txt\r\n+ ModA\\\\x.txt\r\n- ModA\\gamedata\\configs\\y.ltx\r\n" + Integrity.ReportEnd + "\r\n+ ModA\\late.txt\r\n", new UTF8Encoding(true));
+            List<RepairItem> it = Integrity.ReadReportFiles(g);
+            if (it == null || it.Count != 2 || A5Join(it) != "+ModA|a/b.txt;-ModA|gamedata/configs/y.ltx") return TFail("плохие строки отчёта: " + (it == null ? "null" : A5Join(it)));
+            return "OK";
+        }
+
+        string TestA5LightZip(string tmp)
+        {
+            string host, friend; FileManifest m;
+            A5Fixture(tmp, "a5z", out host, out friend, out m);
+            IntegrityResult res = Integrity.CheckManifest(friend, m, null, null);
+            string rep = Path.Combine(tmp, @"a5z_out\report.txt");
+            Integrity.SaveReport(friend, res, rep, null, null);
+            List<RepairItem> items = Integrity.ReadReportFiles(rep);
+            if (items == null || items.Count != 8) return TFail("пунктов в отчёте " + (items == null ? -1 : items.Count));
+            RepairFilePlan plan = Coop.PlanRepairFiles(host, items);
+            if (plan.Files.Count != 7 || plan.Removals.Count != 1 || plan.Mods.Count != 4 || plan.MissingOnHost != 0) return TFail("план: файлов " + plan.Files.Count + ", убрать " + plan.Removals.Count + ", модов " + plan.Mods.Count + ", нет у хоста " + plan.MissingOnHost);
+            long sum = 0;
+            foreach (RepairFile f in plan.Files) sum += f.Size;
+            if (plan.Bytes != sum || plan.WholeBytes <= plan.Bytes) return TFail("размеры: файлы " + plan.Bytes + " (сумма " + sum + "), целиком " + plan.WholeBytes);
+            string zip = Path.Combine(tmp, @"a5z_out\" + Coop.NewRepairName());
+            int n = Coop.BuildRepairFiles(host, plan, zip, delegate (string s) { }, null, null);
+            if (n != 7) return TFail("в файл вошло " + n);
+            List<string> entries = new List<string>();
+            string json;
+            using (ZipArchive z = ZipFile.OpenRead(zip))
+            {
+                foreach (ZipArchiveEntry e in z.Entries) entries.Add(e.FullName);
+                using (StreamReader sr = new StreamReader(z.GetEntry(Coop.RepairEntry).Open(), new UTF8Encoding(false), true)) json = sr.ReadToEnd();
+            }
+            if (entries.Count != 8 || entries.Contains("mods/ModA/gamedata/configs/a.ltx") || entries.Contains("mods/ModB/gamedata/b.xml") || !entries.Contains("mods/ModA/gamedata/scripts/f3.script") || !entries.Contains("mods/ModB/gamedata/textures/big.dds") || !entries.Contains("mods/ModD/gamedata/d.ltx"))
+                return TFail("состав файла: " + string.Join(",", entries.ToArray()));
+            Dictionary<string, object> jd = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+            System.Collections.IEnumerable rm = jd != null && jd.ContainsKey("remove") ? jd["remove"] as System.Collections.IEnumerable : null;
+            List<string> rms = new List<string>();
+            if (rm != null) foreach (object o in rm) rms.Add(o.ToString());
+            if (jd == null || (string)jd["kind"] != "repairFiles" || jd["format"].ToString() != "2" || rms.Count != 1 || rms[0] != "mods/ModC/" + A5Cfg) return TFail("repair.json: " + json.Substring(0, Math.Min(200, json.Length)));
+            RepairInfo ri = Coop.ProbeRepair(zip);
+            if (ri == null || !ri.Light || ri.FileCount != 7 || ri.RemoveCount != 1 || ri.Mods.Count != 4) return TFail("ProbeRepair: " + (ri == null ? "null" : ri.Light + " " + ri.FileCount + " " + ri.RemoveCount + " " + ri.Mods.Count));
+            // a "-" item the host has itself becomes a file; a "+" item the host lacks is counted; the per-user MCM mod is never sent
+            List<RepairItem> i2 = new List<RepairItem>();
+            RepairItem x = new RepairItem(); x.Remove = true; x.Mod = "ModD"; x.Rel = "gamedata/d.ltx"; i2.Add(x);
+            RepairItem y = new RepairItem(); y.Mod = "ModD"; y.Rel = "gamedata/not_there.ltx"; i2.Add(y);
+            RepairItem q = new RepairItem(); q.Mod = Coop.McmModName; q.Rel = "gamedata/configs/axr_options.ltx"; i2.Add(q);
+            RepairFilePlan p2 = Coop.PlanRepairFiles(host, i2);
+            if (p2.Files.Count != 1 || p2.Files[0].Rel != "gamedata/d.ltx" || p2.Removals.Count != 0 || p2.MissingOnHost != 1 || p2.Mods.Count != 1) return TFail("план 2: файлов " + p2.Files.Count + ", убрать " + p2.Removals.Count + ", нет " + p2.MissingOnHost);
+            // the light file applied on the friend: only these files change, no whole mod goes to the backup
+            if (!Coop.ApplyRepair(zip, friend, delegate (string s) { }, delegate (double f, string w) { }, delegate () { return false; })) return TFail("применение вернуло false");
+            IntegrityResult after = Integrity.CheckManifest(friend, m, null, null);
+            if (!after.Ok || after.ExtraConfigs != 0) return TFail("после применения: " + after.Line() + ", настроек " + after.ExtraConfigs);
+            string bk = Directory.GetDirectories(Path.Combine(friend, @"GAMMA Coop\backup"))[0];
+            if (!File.Exists(Path.Combine(bk, @"GAMMA\mods\ModB\gamedata\textures\big.dds")) || !File.Exists(Path.Combine(bk, @"GAMMA\mods\ModD\gamedata\d.ltx")) || File.Exists(Path.Combine(bk, @"GAMMA\mods\ModA\gamedata\configs\a.ltx"))) return TFail("резерв: не те файлы");
+            string rx = Directory.GetDirectories(Path.Combine(friend, @"GAMMA Coop\removed_extras"))[0];
+            if (!File.Exists(Path.Combine(rx, @"ModC\gamedata\configs\mod_system_z_test.ltx")) || File.Exists(Path.Combine(friend, @"GAMMA\mods\ModC\gamedata\configs\mod_system_z_test.ltx"))) return TFail("лишний файл не в removed_extras");
+            if (!File.Exists(Path.Combine(friend, @"GAMMA\mods\ModB\gamedata\textures\x.dds"))) return TFail("лишняя текстура тронута");
+            if (!Coop.RepairApplied(friend, zip)) return TFail("applied_repairs.txt не обновлён");
+            return "OK";
+        }
+
+        string TestA5LongApply(string tmp)
+        {
+            string host = Path.Combine(tmp, "a5l_host"), friend = Path.Combine(tmp, "a5l_friend");
+            MakeTree(host); MakeTree(friend);
+            string deepRel = @"gamedata\" + new string('d', 60) + @"\" + new string('e', 60) + @"\" + new string('f', 60) + @"\" + new string('g', 60) + @"\long_" + new string('h', 40) + ".dds";
+            string hostFile = host + @"\GAMMA\mods\ModA\" + deepRel, friendFile = friend + @"\GAMMA\mods\ModA\" + deepRel;
+            if (friendFile.Length < 300) return TFail("путь короче 300: " + friendFile.Length);
+            byte[] hostBytes = Rnd(5000, 1), oldBytes = Rnd(4000, 2);
+            WBL(hostFile, hostBytes); WBL(friendFile, oldBytes);
+            string cfgRel = @"GAMMA\mods\ModB\gamedata\configs\mod_system_z_long.ltx";
+            byte[] cfgBytes = new UTF8Encoding(false).GetBytes("long=1\r\n");
+            WF(friend, cfgRel, "long=1\r\n");
+            FileManifest m = Integrity.ParseManifest(Integrity.BuildManifestText(Path.Combine(host, "GAMMA"), Integrity.EnabledMods(Path.Combine(host, @"GAMMA\profiles\G.A.M.M.A\modlist.txt")), null, null, null));
+            if (m.Count != 8) return TFail("список хоста с длинным путём: файлов " + m.Count);
+            IntegrityResult res = Integrity.CheckManifest(friend, m, null, null);
+            ModProblem a = Find(res, "ModA"), b = Find(res, "ModB");
+            if (a == null || a.Size != 1 || b == null || b.ExtraConfigs.Count != 1 || res.Bad.Count != 2) return TFail("проверка длинного пути: плохих " + res.Bad.Count);
+            string rep = Path.Combine(tmp, @"a5l_out\report.txt");
+            Integrity.SaveReport(friend, res, rep, null, null);
+            List<RepairItem> items = Integrity.ReadReportFiles(rep);
+            RepairFilePlan plan = Coop.PlanRepairFiles(host, items);
+            if (plan.Files.Count != 1 || plan.Removals.Count != 1) return TFail("план: " + plan.Files.Count + "/" + plan.Removals.Count);
+            string zip = Path.Combine(tmp, @"a5l_out\" + Coop.NewRepairName());
+            Coop.BuildRepairFiles(host, plan, zip, delegate (string s) { }, null, null);
+            // a stop after the file was replaced, before the extra is moved: everything is back as it was
+            Dictionary<string, string> sig = TreeSigL(friend);
+            int calls = 0, verifyCalls = 1;
+            bool done = Coop.ApplyRepair(zip, friend, delegate (string s) { }, delegate (double f, string w) { }, delegate () { return ++calls > verifyCalls + 1; });
+            string diff = SameSig(sig, TreeSigL(friend));
+            if (done || diff != null) return TFail("остановка посреди починки: " + (done ? "вернул true" : diff));
+            if (!File.Exists(LongPath.P(friend + "\\" + cfgRel)) || !SameBytes(RBL(friendFile), oldBytes)) return TFail("после остановки файлы не на месте");
+            string bd0 = Path.Combine(friend, @"GAMMA Coop\backup");
+            if (Directory.Exists(bd0) && Directory.GetFileSystemEntries(bd0).Length != 0) return TFail("после остановки в резерве остался мусор");
+            if (Directory.Exists(Path.Combine(friend, @"GAMMA Coop\removed_extras"))) return TFail("после остановки осталась removed_extras");
+            // the real thing
+            if (!Coop.ApplyRepair(zip, friend, delegate (string s) { }, delegate (double f, string w) { }, delegate () { return false; })) return TFail("починка вернула false");
+            IntegrityResult after = Integrity.CheckManifest(friend, m, null, null);
+            if (!after.Ok) return TFail("после починки проверка не прошла: " + after.Line());
+            if (!SameBytes(RBL(friendFile), hostBytes)) return TFail("длинный файл не стал как у хоста");
+            string bk = Directory.GetDirectories(bd0)[0];
+            if (!SameBytes(RBL(bk + @"\GAMMA\mods\ModA\" + deepRel), oldBytes)) return TFail("старый длинный файл не в резерве");
+            string rx = Directory.GetDirectories(Path.Combine(friend, @"GAMMA Coop\removed_extras"))[0];
+            if (!SameBytes(RBL(rx + @"\ModB\gamedata\configs\mod_system_z_long.ltx"), cfgBytes) || File.Exists(Path.Combine(friend, cfgRel))) return TFail("лишний файл не перенесён в removed_extras");
+            if (!Coop.RepairApplied(friend, zip)) return TFail("applied_repairs.txt не обновлён");
+
+            // kind repair (whole mods) with a >260 char entry: written, and a stop puts the old folder back
+            string z2 = Path.Combine(tmp, @"a5l_out\whole.zip");
+            if (Coop.BuildRepair(host, new List<string>(new string[] { "ModA" }), z2, delegate (string s) { }, null, null) != 1) return TFail("целый мод не собран");
+            string f2 = Path.Combine(tmp, "a5l_friend2");
+            MakeTree(f2);
+            string f2File = f2 + @"\GAMMA\mods\ModA\" + deepRel;
+            WBL(f2File, oldBytes);
+            Dictionary<string, string> sig2 = TreeSigL(f2);
+            int c2 = 0, v2;
+            using (ZipArchive z = ZipFile.OpenRead(z2)) v2 = z.Entries.Count - 1;
+            bool d2 = Coop.ApplyRepair(z2, f2, delegate (string s) { }, delegate (double f, string w) { }, delegate () { return ++c2 > v2 + 2; });
+            string diff2 = SameSig(sig2, TreeSigL(f2));
+            if (d2 || diff2 != null) return TFail("целый мод, остановка: " + (d2 ? "вернул true" : diff2));
+            if (!Coop.ApplyRepair(z2, f2, delegate (string s) { }, delegate (double f, string w) { }, delegate () { return false; })) return TFail("целый мод: вернул false");
+            if (!SameBytes(RBL(f2File), hostBytes)) return TFail("целый мод: длинный файл не как у хоста");
+            string bk2 = Directory.GetDirectories(Path.Combine(f2, @"GAMMA Coop\backup"))[0];
+            if (!SameBytes(RBL(bk2 + @"\GAMMA\mods\ModA\" + deepRel), oldBytes)) return TFail("целый мод: старый длинный файл не в резерве");
+            return "OK";
+        }
+
+        string TestA5Extras(string tmp)
+        {
+            string f = Path.Combine(tmp, "a5e_friend");
+            MakeTree(f);
+            string one = @"GAMMA\mods\ModB\gamedata\configs\mod_system_z_x1.ltx", two = @"GAMMA\mods\ModB\gamedata\configs\sub\y.ltx";
+            WF(f, one, "x1=1\r\n"); WF(f, two, "y=2\r\n");
+            WF(f, @"GAMMA\mods\canary.txt", "canary");
+            List<string> log = new List<string>();
+            Action<string> lg = delegate (string s) { log.Add(s); };
+            string d1 = Integrity.MoveExtras(f, new List<string[]> { new string[] { "ModB", "gamedata/configs/mod_system_z_x1.ltx" } }, lg);
+            if (!d1.StartsWith(Path.Combine(f, @"GAMMA Coop\removed_extras\"))) return TFail("папка назначения: " + d1);
+            string moved = Path.Combine(d1, @"ModB\gamedata\configs\mod_system_z_x1.ltx");
+            if (!File.Exists(moved) || File.ReadAllText(moved) != "x1=1\r\n" || File.Exists(Path.Combine(f, one))) return TFail("файл не перенесён (или не те байты)");
+            // the second run in the same minute: -2 (when the minute did not change)
+            string d2 = Integrity.MoveExtras(f, new List<string[]> { new string[] { "ModB", "gamedata/configs/sub/y.ltx" }, new string[] { "ModB", "gamedata/configs/nope.ltx" } }, lg);
+            string s1 = Path.GetFileName(d1), s2 = Path.GetFileName(d2);
+            if (d1 == d2 || (s2.StartsWith(s1, StringComparison.Ordinal) && s2 != s1 + "-2")) return TFail("вторая папка: " + s1 + " / " + s2);
+            if (!File.Exists(Path.Combine(d2, @"ModB\gamedata\configs\sub\y.ltx")) || File.Exists(Path.Combine(f, two)) || !File.Exists(Path.Combine(d1, @"ModB\gamedata\configs\mod_system_z_x1.ltx"))) return TFail("второй перенос");
+            // refused: "..", an absolute path, the per-user MCM mod; a good item beside a bad one still goes
+            string axr = Path.Combine(f, @"GAMMA\mods\" + Coop.McmModName + @"\gamedata\configs\axr_options.ltx");
+            string[][] bad = {
+                new string[] { "ModB", "../canary.txt" }, new string[] { "ModB", "gamedata/../../canary.txt" }, new string[] { "ModB", @"C:\Windows\win.ini" },
+                new string[] { Coop.McmModName, "gamedata/configs/axr_options.ltx" }, new string[] { "..", "canary.txt" } };
+            foreach (string[] b in bad)
+            {
+                bool threw = false;
+                try { Integrity.MoveExtras(f, new List<string[]> { b }, lg); } catch (Exception) { threw = true; }
+                if (!threw) return TFail("не отказал: " + b[0] + " / " + b[1]);
+            }
+            if (!File.Exists(Path.Combine(f, @"GAMMA\mods\canary.txt")) || !File.Exists(axr)) return TFail("отказанные файлы тронуты");
+            WF(f, one, "again");
+            string d3 = Integrity.MoveExtras(f, new List<string[]> { new string[] { "ModB", "../canary.txt" }, new string[] { "ModB", "gamedata/configs/mod_system_z_x1.ltx" } }, lg);
+            if (!File.Exists(Path.Combine(d3, @"ModB\gamedata\configs\mod_system_z_x1.ltx")) || !File.Exists(Path.Combine(f, @"GAMMA\mods\canary.txt"))) return TFail("хороший пункт рядом с плохим");
+            if (log.Count == 0) return TFail("нет журнала");
+            // one of two files is held open: the other still goes, moved == 1, nothing thrown; with only the held one: thrown, no empty folder left
+            string la = @"GAMMA\mods\ModB\gamedata\configs\lock_a.ltx", lb = @"GAMMA\mods\ModB\gamedata\configs\lock_b.ltx";
+            WF(f, la, "a"); WF(f, lb, "b");
+            int mv;
+            string d4;
+            using (new FileStream(Path.Combine(f, lb), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                d4 = Integrity.MoveExtras(f, new List<string[]> { new string[] { "ModB", "gamedata/configs/lock_a.ltx" }, new string[] { "ModB", "gamedata/configs/lock_b.ltx" } }, lg, out mv);
+                if (mv != 1 || !File.Exists(Path.Combine(d4, @"ModB\gamedata\configs\lock_a.ltx")) || File.Exists(Path.Combine(f, la)) || !File.Exists(Path.Combine(f, lb))) return TFail("занятый файл: moved " + mv);
+                bool thr = false;
+                string before = null;
+                try { Integrity.MoveExtras(f, new List<string[]> { new string[] { "ModB", "gamedata/configs/lock_b.ltx" } }, lg, out mv); } catch (Exception) { thr = true; }
+                if (!thr || mv != 0) return TFail("только занятый файл: не бросил исключение");
+                string rxd = Path.Combine(f, @"GAMMA Coop\removed_extras");
+                foreach (string dd in Directory.GetDirectories(rxd)) if (Directory.GetFileSystemEntries(dd).Length == 0) before = dd;
+                if (before != null) return TFail("после неудачи осталась пустая папка " + before);
+            }
+            return "OK";
+        }
+
+        string TestA5Names(string tmp)
+        {
+            foreach (string n in new string[] { "...", "   ", "Mod.", "Mod ", "", ".", "..", "a/b" })
+                if (Integrity.ModOk(n)) return TFail("имя мода принято: [" + n + "]");
+            if (!Integrity.ModOk("Mod A") || !Integrity.ModOk("312- Gunslinger Guns (v1.2)")) return TFail("хорошее имя мода отвергнуто");
+            foreach (string r in new string[] { "a/b./c", "a/b /c", "a/b.", "a/ ", "a//b", "../a", "/a", "C:/a" })
+                if (Integrity.RelOk(r)) return TFail("путь принят: [" + r + "]");
+            if (!Integrity.RelOk("a/b.c/d e.txt")) return TFail("хороший путь отвергнут");
+            // a repair file that names the mod "...": refused, GAMMA\mods untouched
+            string f = Path.Combine(tmp, "a5n_friend");
+            MakeTree(f);
+            Dictionary<string, string> sig = TreeSigL(f);
+            string zip = Path.Combine(tmp, "a5n.zip");
+            byte[] data = new byte[] { 120 };
+            string sha;
+            using (SHA256 h = SHA256.Create()) { StringBuilder sb = new StringBuilder(); foreach (byte x in h.ComputeHash(data)) sb.Append(x.ToString("x2")); sha = sb.ToString(); }
+            using (ZipArchive z = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                using (Stream o = z.CreateEntry("mods/.../x.txt").Open()) o.Write(data, 0, 1);
+                byte[] jb = new UTF8Encoding(false).GetBytes("{\"format\":1,\"kind\":\"repair\",\"mods\":[\"...\"],\"files\":[{\"path\":\"mods/.../x.txt\",\"size\":1,\"sha256\":\"" + sha + "\"}]}");
+                using (Stream o = z.CreateEntry("repair.json").Open()) o.Write(jb, 0, jb.Length);
+            }
+            bool threw = false;
+            try { Coop.ApplyRepair(zip, f, delegate (string s) { }, delegate (double p, string w) { }, delegate () { return false; }); } catch (Exception) { threw = true; }
+            string diff = SameSig(sig, TreeSigL(f));
+            if (!threw || diff != null || !Directory.Exists(Path.Combine(f, @"GAMMA\mods\ModA")) || Directory.Exists(Path.Combine(f, @"GAMMA Coop\backup"))) return TFail("мод «...»: " + (threw ? "бросил, но " + diff : "принят"));
+            return "OK";
+        }
+
+        string RunA5Tests(string tmp)
+        {
+            string rep, old, zip, lng, ext, nm;
+            try { rep = TestA5Report(tmp); } catch (Exception e) { rep = TFail("исключение " + e); }
+            try { old = TestA5OldReport(tmp); } catch (Exception e) { old = TFail("исключение " + e); }
+            try { zip = TestA5LightZip(tmp); } catch (Exception e) { zip = TFail("исключение " + e); }
+            try { lng = TestA5LongApply(tmp); } catch (Exception e) { lng = TFail("исключение " + e); }
+            try { ext = TestA5Extras(tmp); } catch (Exception e) { ext = TFail("исключение " + e); }
+            try { nm = TestA5Names(tmp); } catch (Exception e) { nm = TFail("исключение " + e); }
+            return "\"a5Report\":\"" + Esc(rep) + "\",\"a5OldReport\":\"" + Esc(old) + "\",\"a5LightZip\":\"" + Esc(zip) + "\",\"a5LongApply\":\"" + Esc(lng) + "\",\"a5Extras\":\"" + Esc(ext) + "\",\"a5Names\":\"" + Esc(nm) + "\"";
         }
 
         static string TreeJson(string[][] items)
@@ -912,7 +1253,7 @@ namespace GammaCoop
         {
             selfEmit = emit;
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
-            string integ, repair;
+            string integ, repair, a5;
             string[] guard;
             string gitBase, keys, gfx, crash, prof, sync, appUpd, fileApply, fastBuild, selfUpd, mvRen, mvCopy, mvRes, mvChk, nick, lSet, teamCl;
             try
@@ -920,6 +1261,7 @@ namespace GammaCoop
                 Directory.CreateDirectory(tmp);
                 try { integ = TestIntegrity(tmp); } catch (Exception e) { integ = TFail("исключение " + e); }
                 try { repair = TestRepair(tmp); } catch (Exception e) { repair = TFail("исключение " + e); }
+                try { a5 = RunA5Tests(tmp); } catch (Exception e) { a5 = "\"a5Report\":\"" + Esc(TFail("исключение " + e)) + "\""; }
                 try { guard = TestGuard(tmp); } catch (Exception e) { guard = new string[] { TFail("исключение " + e), "", "", "", "" }; }
                 try { gitBase = TestBase(tmp); } catch (Exception e) { gitBase = TFail("исключение " + e); }
                 try { keys = TestKeys(tmp); } catch (Exception e) { keys = TFail("исключение " + e); }
@@ -942,7 +1284,7 @@ namespace GammaCoop
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
                 + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\",\"appUpdate\":\"" + Esc(appUpd) + "\",\"fileApply\":\"" + Esc(fileApply) + "\",\"fastBuild\":\"" + Esc(fastBuild) + "\",\"selfUpdate\":\"" + Esc(selfUpd) + "\",\"moveRename\":\"" + Esc(mvRen) + "\",\"moveCopy\":\"" + Esc(mvCopy)
-                + "\",\"moveResume\":\"" + Esc(mvRes) + "\",\"moveCheck\":\"" + Esc(mvChk) + "\",\"nick\":\"" + Esc(nick) + "\",\"launcherSettings\":\"" + Esc(lSet) + "\",\"teamClient\":\"" + Esc(teamCl) + "\"," + RunAddModTests() + "}";
+                + "\",\"moveResume\":\"" + Esc(mvRes) + "\",\"moveCheck\":\"" + Esc(mvChk) + "\",\"nick\":\"" + Esc(nick) + "\",\"launcherSettings\":\"" + Esc(lSet) + "\",\"teamClient\":\"" + Esc(teamCl) + "\"," + RunAddModTests() + "," + a5 + "}";
         }
 
         // a game folder + a build zip made from it (manifest.json + files.manifest) and installed.json with the same buildId

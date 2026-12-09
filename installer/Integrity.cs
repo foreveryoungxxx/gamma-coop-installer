@@ -34,6 +34,11 @@ namespace GammaCoop
         public bool FolderMissing, Empty;
         public int Total, Missing, Size, Hash, Includes, Extra;
         public List<string> Examples = new List<string>();
+        public List<string> Files = new List<string>();          // rel paths (with /) to bring from the host: missing, other size, other hash; no cap
+        public List<string> ExtraConfigs = new List<string>();   // rel paths (with /) of extra config files (xrRazom refuses the join because of them)
+
+        // the host has to send files (as against only extra files to remove here)
+        public bool NeedsHost { get { return FolderMissing || Empty || Missing + Size + Hash + Includes > 0; } }
 
         public string What()
         {
@@ -44,6 +49,7 @@ namespace GammaCoop
             if (Size > 0) l.Add("другой размер: " + Size);
             if (Hash > 0) l.Add("другое содержимое: " + Hash);
             if (Includes > 0) l.Add("не найден #include: " + Includes);
+            if (ExtraConfigs.Count > 0) l.Add("лишние файлы настроек: " + ExtraConfigs.Count);
             return string.Join(", ", l.ToArray());
         }
     }
@@ -52,12 +58,22 @@ namespace GammaCoop
     {
         public string Mode = "manifest";   // manifest = compared with the host's file list; local = only a sanity check of this PC
         public string Source = "", BuildId = "", BuildWhen = "";
-        public int ModsChecked, FilesChecked, Extra, NotEnabled, NotChecked;
+        public int ModsChecked, FilesChecked, Extra, NotEnabled, NotChecked, ExtraConfigs;
         public List<ModProblem> Bad = new List<ModProblem>();
         public double Seconds;
         public bool Aborted;
         public string ReportPath = "", CopyPath = "";
         public bool Ok { get { return Bad.Count == 0 && !Aborted; } }
+
+        // any mod where the host has to send files (not only extra config files to remove)
+        public bool HasFileProblems { get { foreach (ModProblem p in Bad) if (p.NeedsHost) return true; return false; } }
+
+        public List<string> HostNames()
+        {
+            List<string> l = new List<string>();
+            foreach (ModProblem p in Bad) if (p.NeedsHost) l.Add(p.Name);
+            return l;
+        }
 
         public List<string> BadNames()
         {
@@ -83,7 +99,52 @@ namespace GammaCoop
         public DateTime CreatedUtc, FileTimeUtc;
         public long Size;
         public List<string> Mods = new List<string>();
+        public bool Light;                  // kind repairFiles: single files, not whole mods
+        public int FileCount, RemoveCount;
         public string When { get { return CreatedUtc.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture); } }
+    }
+
+    // one line of the machine section of a report: "+ mod\rel" = bring this file, "- mod\rel" = remove this extra config file
+    public class RepairItem
+    {
+        public bool Remove;
+        public string Mod = "", Rel = "";   // Rel with /
+    }
+
+    // what the host puts into a light repair file
+    public class RepairFile { public string Mod, Rel; public long Size; }
+
+    public class RepairFilePlan
+    {
+        public List<RepairFile> Files = new List<RepairFile>();
+        public List<string[]> Removals = new List<string[]>();   // {mod, rel}
+        public List<string> Mods = new List<string>();           // every touched mod
+        public long Bytes, WholeBytes;                           // the files / the whole folders of the touched mods
+        public int MissingOnHost;
+    }
+
+    // \\?\ form of a full path: no 260 limit, but no ".." and no "/" inside. Checks are done on the plain path, the prefix is added at the IO call.
+    internal static class LongPath
+    {
+        public static string P(string full)
+        {
+            if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) return full;
+            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + full.Substring(2);
+            return @"\\?\" + full;
+        }
+
+        public static string Strip(string p)
+        {
+            if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + p.Substring(8);
+            if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) return p.Substring(4);
+            return p;
+        }
+
+        public static string Parent(string full)
+        {
+            int i = full.LastIndexOf('\\');
+            return i <= 0 ? "" : full.Substring(0, i);
+        }
     }
 
     // "Проверка целостности": the host's file list in a build file (names + sizes of every file of every enabled mod, SHA-1 of the
@@ -94,6 +155,8 @@ namespace GammaCoop
         public const string ReportBegin = "=== МОДЫ ДЛЯ ПОЧИНКИ ===";
         public const string ReportEnd = "=== КОНЕЦ СПИСКА ===";
         public const string ReportPrefix = "GAMMA_Coop_report_";
+        public const string ExtrasBegin = "=== ЛИШНИЕ ФАЙЛЫ НАСТРОЕК ===";
+        public const string FilesBegin = "=== ФАЙЛЫ ДЛЯ ПОЧИНКИ ===";
         static readonly string[] HashExt = { ".ltx", ".script", ".xml", ".ini" };
         const long MaxHash = 16L * 1024 * 1024;
         static readonly Encoding Latin = Encoding.GetEncoding(28591);
@@ -115,7 +178,7 @@ namespace GammaCoop
         static string Sha1Text(string file, out string raw)
         {
             byte[] b;
-            using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536))
+            using (FileStream f = new FileStream(LongPath.P(System.IO.Path.GetFullPath(file)), FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536))
             {
                 b = new byte[f.Length];
                 int got = 0, n;
@@ -162,9 +225,9 @@ namespace GammaCoop
         {
             Dictionary<string, long> r = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             string pre = new DirectoryInfo(dir).FullName.TrimEnd('\\') + "\\";
-            foreach (FileInfo fi in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories))
+            foreach (FileInfo fi in new DirectoryInfo(LongPath.P(pre.TrimEnd('\\'))).EnumerateFiles("*", SearchOption.AllDirectories))
             {
-                string rel = fi.FullName.Substring(pre.Length);
+                string rel = LongPath.Strip(fi.FullName).Substring(pre.Length);
                 if (Noise(mod, rel)) continue;
                 r[rel.Replace('\\', '/')] = fi.Length;
             }
@@ -193,15 +256,15 @@ namespace GammaCoop
                     string pre = new DirectoryInfo(dir).FullName.TrimEnd('\\') + "\\";
                     StringBuilder part = new StringBuilder();
                     int n = 0;
-                    foreach (FileInfo fi in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories))
+                    foreach (FileInfo fi in new DirectoryInfo(LongPath.P(pre.TrimEnd('\\'))).EnumerateFiles("*", SearchOption.AllDirectories))
                     {
-                        string rel = fi.FullName.Substring(pre.Length);
+                        string rel = LongPath.Strip(fi.FullName).Substring(pre.Length);
                         if (Noise(mod, rel)) continue;
                         string sha = "-";
                         long len = fi.Length;
                         if (len <= MaxHash && Array.IndexOf(HashExt, fi.Extension.ToLowerInvariant()) >= 0)
                         {
-                            try { sha = Sha1Text(fi.FullName); hashed++; }
+                            try { sha = Sha1Text(LongPath.Strip(fi.FullName)); hashed++; }
                             catch (IOException) { sha = "-"; }
                         }
                         part.Append("F\t").Append(len.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(sha).Append('\t').Append(rel.Replace('\\', '/')).Append('\n');
@@ -290,29 +353,51 @@ namespace GammaCoop
                 if (!Directory.Exists(dir))
                 {
                     p.FolderMissing = true; p.Missing = want.Count;
+                    foreach (ManFile f in want) p.Files.Add(f.Path);
                     r.Bad.Add(p);
                     continue;
                 }
                 Dictionary<string, long> have;
                 try { have = LocalFiles(dir, mod); }
-                catch (Exception e) { p.Missing = want.Count; p.Examples.Add("папка не читается: " + e.Message); r.Bad.Add(p); continue; }
+                catch (Exception e)
+                {
+                    p.Missing = want.Count; p.Examples.Add("папка не читается: " + e.Message);
+                    foreach (ManFile f in want) p.Files.Add(f.Path);
+                    r.Bad.Add(p); continue;
+                }
+                HashSet<string> hostSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool cfgRoot = false, gdRoot = false;   // the mod keeps its data in configs\ (no gamedata\) = its root is the data root
+                foreach (ManFile f in want)
+                {
+                    hostSet.Add(f.Path);
+                    if (f.Path.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)) cfgRoot = true;
+                    else if (f.Path.StartsWith("gamedata/", StringComparison.OrdinalIgnoreCase)) gdRoot = true;
+                }
+                bool rootIsData = cfgRoot && !gdRoot;
                 foreach (ManFile f in want)
                 {
                     long sz;
-                    if (!have.TryGetValue(f.Path, out sz)) { p.Missing++; Example(p, f.Path, "нет файла"); continue; }
+                    if (!have.TryGetValue(f.Path, out sz)) { p.Missing++; p.Files.Add(f.Path); Example(p, f.Path, "нет файла"); continue; }
                     if (f.Sha1.Length > 0 && f.Sha1 != "-")
                     {
                         // a text file: by content (a different size can be just CRLF against LF)
                         string h, raw;
                         try { h = Sha1Text(System.IO.Path.Combine(dir, f.Path.Replace('/', '\\')), out raw); }
                         catch (IOException) { continue; }   // busy right now: not a proof of a broken file
-                        if (h != f.Sha1 && raw != f.Sha1) { p.Hash++; Example(p, f.Path, "содержимое другое"); }
+                        if (h != f.Sha1 && raw != f.Sha1) { p.Hash++; p.Files.Add(f.Path); Example(p, f.Path, "содержимое другое"); }
                     }
-                    else if (sz != f.Size) { p.Size++; Example(p, f.Path, "размер " + sz + " вместо " + f.Size); }
+                    else if (sz != f.Size) { p.Size++; p.Files.Add(f.Path); Example(p, f.Path, "размер " + sz + " вместо " + f.Size); }
                 }
-                p.Extra = have.Count - (want.Count - p.Missing);
+                foreach (string k in have.Keys)
+                {
+                    if (hostSet.Contains(k)) continue;
+                    p.Extra++;
+                    if (k.StartsWith("gamedata/configs/", StringComparison.OrdinalIgnoreCase) || (rootIsData && k.StartsWith("configs/", StringComparison.OrdinalIgnoreCase)))
+                        p.ExtraConfigs.Add(k);
+                }
                 if (p.Extra > 0) r.Extra += p.Extra;
-                if (p.Missing + p.Size + p.Hash > 0) r.Bad.Add(p);
+                r.ExtraConfigs += p.ExtraConfigs.Count;
+                if (p.Missing + p.Size + p.Hash > 0 || p.ExtraConfigs.Count > 0) r.Bad.Add(p);
             }
             r.Seconds = sw.Elapsed.TotalSeconds;
             return r;
@@ -501,7 +586,25 @@ namespace GammaCoop
                     b.Append("  ").Append(p.Name).Append(" — ").Append(p.What()).Append("\r\n");
                     foreach (string e in p.Examples) b.Append("      ").Append(e).Append("\r\n");
                 }
-                b.Append("\r\nПришли этот файл хосту: у него [H] «Моды для починки» соберёт файл починки.\r\n");
+                b.Append("\r\nПришли этот файл хосту: у него [H] «Моды для починки» соберёт файл починки — только из нужных файлов, не целыми модами.\r\n");
+            }
+            if (r.ExtraConfigs > 0)
+            {
+                b.Append("\r\nЛишние файлы настроек — из-за них xrRazom не пускает в игру (убрать: [5] Проверить целостность → [X]):\r\n");
+                b.Append(ExtrasBegin).Append("\r\n");
+                foreach (ModProblem p in r.Bad) foreach (string e in p.ExtraConfigs) b.Append(p.Name).Append('\\').Append(e.Replace('/', '\\')).Append("\r\n");
+                b.Append(ReportEnd).Append("\r\n");
+            }
+            StringBuilder items = new StringBuilder();
+            foreach (ModProblem p in r.Bad)
+            {
+                foreach (string f in p.Files) items.Append("+ ").Append(p.Name).Append('\\').Append(f.Replace('/', '\\')).Append("\r\n");
+                foreach (string e in p.ExtraConfigs) items.Append("- ").Append(p.Name).Append('\\').Append(e.Replace('/', '\\')).Append("\r\n");
+            }
+            if (items.Length > 0)
+            {
+                // for the host's [H]: every file to bring (+) and every extra config file to remove (-); an Alpha 4 host stops at the first ReportEnd above
+                b.Append("\r\n").Append(FilesBegin).Append("\r\n").Append(items).Append(ReportEnd).Append("\r\n");
             }
             return b.ToString();
         }
@@ -544,9 +647,133 @@ namespace GammaCoop
             }
             return r;
         }
+
+        // the machine section of a report: null = an old report (no such section), otherwise the files to bring / to remove
+        public static List<RepairItem> ReadReportFiles(string file)
+        {
+            List<RepairItem> r = null;
+            bool inside = false;
+            foreach (string raw in File.ReadAllLines(file, Encoding.UTF8))
+            {
+                string l = raw.Trim();
+                if (l == FilesBegin) { inside = true; if (r == null) r = new List<RepairItem>(); continue; }
+                if (!inside) continue;
+                if (l == ReportEnd) break;
+                if (l.Length < 4 || l[1] != ' ' || (l[0] != '+' && l[0] != '-')) continue;
+                string rest = l.Substring(2);
+                int sl = rest.IndexOf('\\');
+                if (sl <= 0) continue;
+                RepairItem it = new RepairItem();
+                it.Remove = l[0] == '-'; it.Mod = rest.Substring(0, sl); it.Rel = rest.Substring(sl + 1).Replace('\\', '/');
+                if (!ModOk(it.Mod) || !RelOk(it.Rel)) continue;
+                r.Add(it);
+            }
+            return r;
+        }
+
+        // an extra file / a name from a report or a zip is only used when it is a plain relative path: no drive, no "..", no empty parts
+        public static bool RelOk(string rel)
+        {
+            if (string.IsNullOrEmpty(rel) || rel[0] == '/' || rel[0] == '\\' || rel.IndexOf(':') >= 0) return false;
+            char[] bad = System.IO.Path.GetInvalidFileNameChars();
+            foreach (string seg in rel.Replace('/', '\\').Split('\\'))
+                if (seg.Length == 0 || seg == "." || seg == ".." || seg.IndexOfAny(bad) >= 0 || seg != seg.TrimEnd(' ', '.')) return false;   // Windows drops a trailing space / dot: the name would point elsewhere
+            return true;
+        }
+
+        // a mod folder name (the same rule as Coop.ValidName) that is not one of the per-user MCM mods
+        public static bool ModOk(string n)
+        {
+            return n != null && n.Trim().Length > 0 && n == n.TrimEnd(' ', '.') && n.IndexOfAny(new char[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' }) < 0
+                && n != Coop.McmModName && n != Coop.CoopMcmMod;
+        }
+
+        static string FullRoot(string root) { return System.IO.Path.GetFullPath(root).TrimEnd('\\'); }
+
+        // throws when the file or any folder above it (up to the mod folder) is a junction / symlink; modDir itself is checked by the caller once
+        internal static void GuardFile(string modDir, string file)
+        {
+            for (string cur = file; cur.Length > modDir.Length; cur = LongPath.Parent(cur))
+            {
+                FileAttributes a;
+                try { a = File.GetAttributes(LongPath.P(cur)); }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
+                if ((a & FileAttributes.ReparsePoint) != 0) throw new Exception("Отказ: в пути перенаправление (junction/symlink): " + cur);
+            }
+        }
+
+        // creates dir (and its missing parents above stop); the new folders are appended to made, shallow first
+        internal static void MakeDirs(string dir, string stop, List<string> made)
+        {
+            List<string> need = new List<string>();
+            for (string cur = dir; cur.Length > stop.Length && !Directory.Exists(LongPath.P(cur)); cur = LongPath.Parent(cur)) need.Insert(0, cur);
+            Directory.CreateDirectory(LongPath.P(dir));
+            made.AddRange(need);
+        }
+
+        // removes dir when nothing but empty folders is inside it (a backup folder whose moves were all undone); anything with a file stays
+        internal static void PruneEmpty(string dir)
+        {
+            string p = LongPath.P(dir);
+            if (!Directory.Exists(p)) return;
+            foreach (string sub in Directory.GetDirectories(p)) PruneEmpty(LongPath.Strip(sub));
+            if (Directory.GetFileSystemEntries(p).Length == 0) Directory.Delete(p, false);
+        }
+
+        // a folder that does not exist yet: root\GAMMA Coop\<sub>\<stamp>, then <stamp>-2, -3 ...
+        internal static string FreshDir(string rootFull, string sub, string stampFormat)
+        {
+            string a = rootFull + @"\GAMMA Coop\" + sub + @"\" + DateTime.Now.ToString(stampFormat, CultureInfo.InvariantCulture);
+            string d = a;
+            for (int n = 2; Directory.Exists(LongPath.P(d)); n++) d = a + "-" + n;
+            return d;
+        }
+
+        // moves (never deletes) extra files of mods to root\GAMMA Coop\removed_extras\<stamp>\<mod>\<rel>. items = {mod, rel}. Returns that folder;
+        // throws when nothing could be moved. Items that are not plain names, or are the per-user MCM mods, are refused; a file that is gone is skipped.
+        public static string MoveExtras(string root, List<string[]> items, Action<string> log)
+        {
+            int moved;
+            return MoveExtras(root, items, log, out moved);
+        }
+
+        // moved = how many files really went. A failed item is logged and skipped; throws only when nothing at all was moved.
+        public static string MoveExtras(string root, List<string[]> items, Action<string> log, out int moved)
+        {
+            string rootFull = FullRoot(root), modsDir = rootFull + @"\GAMMA\mods";
+            string dest = FreshDir(rootFull, "removed_extras", "yyyyMMdd-HHmm");
+            HashSet<string> guarded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<string> made = new List<string>();
+            moved = 0;
+            foreach (string[] it in items)
+            {
+                string mod = it[0], rel = it[1];
+                if (!ModOk(mod) || !RelOk(rel)) { if (log != null) log("Лишний файл пропущен (недопустимое имя): " + mod + "\\" + rel); continue; }
+                try
+                {
+                    string modDir = modsDir + "\\" + mod, src = modDir + "\\" + rel.Replace('/', '\\');
+                    if (guarded.Add(mod)) Safety.GuardWrite(rootFull, modDir, false);
+                    GuardFile(modDir, src);
+                    if (!File.Exists(LongPath.P(src))) { if (log != null) log("Лишнего файла уже нет: " + mod + "\\" + rel); continue; }
+                    string to = dest + "\\" + mod + "\\" + rel.Replace('/', '\\');
+                    MakeDirs(LongPath.Parent(to), rootFull + @"\GAMMA Coop", made);
+                    File.Move(LongPath.P(src), LongPath.P(to));
+                    moved++;
+                }
+                catch (Exception e) { if (log != null) log("Лишний файл не перенесён: " + mod + "\\" + rel + " (" + e.Message + ")"); }
+            }
+            if (moved == 0)
+            {
+                try { PruneEmpty(dest); } catch (Exception) { }
+                throw new Exception("Нечего переносить: этих файлов уже нет, имена не подходят или файлы заняты");
+            }
+            if (log != null) log("Лишние файлы настроек перенесены: " + moved + " → " + dest);
+            return dest;
+        }
     }
 
-    // "Собрать моды для починки" (host) and "применить файл починки" (friend): whole mod folders in a small zip
+    // "Собрать моды для починки" (host) and "применить файл починки" (friend): whole mod folders or only the needed files in a small zip
     public static partial class Coop
     {
         public const string RepairPrefix = "GAMMA_Coop_repair_";
@@ -554,7 +781,7 @@ namespace GammaCoop
 
         public static string NewRepairName() { return RepairPrefix + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".zip"; }
 
-        // null when the file is not a repair file
+        // null when the file is not a repair file. kind "repair" = whole mod folders; "repairFiles" = single files + extra files to remove (Alpha 5)
         public static RepairInfo ProbeRepair(string zipPath)
         {
             try
@@ -567,14 +794,21 @@ namespace GammaCoop
                     string txt;
                     using (StreamReader r = new StreamReader(e.Open(), new UTF8Encoding(false), true)) txt = r.ReadToEnd();
                     Dictionary<string, object> d = Ser().DeserializeObject(txt) as Dictionary<string, object>;
-                    if (d == null || Str(d, "kind") != "repair") return null;
+                    if (d == null) return null;
+                    string kind = Str(d, "kind");
+                    if (kind != "repair" && kind != "repairFiles") return null;
                     RepairInfo ri = new RepairInfo();
+                    ri.Light = kind == "repairFiles";
                     ri.Path = zipPath; ri.Created = Str(d, "created"); ri.Source = Str(d, "sourceComputer");
                     try { ri.Size = new FileInfo(zipPath).Length; } catch (Exception) { }
                     if (!DateTime.TryParse(ri.Created, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out ri.CreatedUtc))
                         ri.CreatedUtc = File.GetLastWriteTimeUtc(zipPath);
                     IEnumerable ml = d.ContainsKey("mods") ? d["mods"] as IEnumerable : null;
                     if (ml != null) foreach (object o in ml) if (o != null) ri.Mods.Add(o.ToString());
+                    IEnumerable fl = d.ContainsKey("files") ? d["files"] as IEnumerable : null;
+                    if (fl != null) foreach (object o in fl) if (o != null) ri.FileCount++;
+                    IEnumerable rl = d.ContainsKey("remove") ? d["remove"] as IEnumerable : null;
+                    if (rl != null) foreach (object o in rl) if (o != null) ri.RemoveCount++;
                     return ri;
                 }
             }
@@ -593,16 +827,80 @@ namespace GammaCoop
                 string dir = System.IO.Path.Combine(modsDir, m);
                 if (!Directory.Exists(dir)) { log("У хоста нет мода «" + m + "» — пропускаю"); continue; }
                 int before = names.Count;
-                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                string pre = System.IO.Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+                foreach (FileInfo fi in new DirectoryInfo(LongPath.P(pre.TrimEnd('\\'))).EnumerateFiles("*", SearchOption.AllDirectories))
                 {
-                    names.Add("mods/" + m + "/" + f.Substring(dir.Length + 1).Replace('\\', '/')); srcs.Add(f);
+                    string f = LongPath.Strip(fi.FullName);
+                    names.Add("mods/" + m + "/" + f.Substring(pre.Length).Replace('\\', '/')); srcs.Add(f);
                 }
                 if (names.Count == before) { log("Мод «" + m + "» пустой — пропускаю"); continue; }
                 put.Add(m);
             }
             if (put.Count == 0) throw new Exception("Нечего собирать: ни одного из этих модов нет у тебя в GAMMA\\mods.");
+            WriteRepairZip(outZip, names, srcs, put, null, prog, aborted);
+            return put.Count;
+        }
+
+        static long DirBytes(string dir)
+        {
+            long n = 0;
+            try
+            {
+                if (!Directory.Exists(LongPath.P(dir))) return 0;
+                foreach (FileInfo fi in new DirectoryInfo(LongPath.P(dir)).EnumerateFiles("*", SearchOption.AllDirectories)) n += fi.Length;
+            }
+            catch (Exception) { }
+            return n;
+        }
+
+        // host, read-only: what a light repair file would hold for the items of a friend's report. A "+" file the host lacks is counted in
+        // MissingOnHost and left out; a "-" item the host has itself becomes a file (the host's copy goes to the friend); MCM mods are never sent.
+        public static RepairFilePlan PlanRepairFiles(string hostRoot, List<RepairItem> items)
+        {
+            RepairFilePlan pl = new RepairFilePlan();
+            string modsDir = System.IO.Path.GetFullPath(hostRoot).TrimEnd('\\') + @"\GAMMA\mods";
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase), mods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (RepairItem it in items)
+            {
+                if (!Integrity.ModOk(it.Mod) || !Integrity.RelOk(it.Rel)) continue;
+                if (!seen.Add(it.Mod + "|" + it.Rel)) continue;
+                string src = modsDir + "\\" + it.Mod + "\\" + it.Rel.Replace('/', '\\');
+                if (File.Exists(LongPath.P(src)))
+                {
+                    RepairFile f = new RepairFile();
+                    f.Mod = it.Mod; f.Rel = it.Rel;
+                    try { f.Size = new FileInfo(LongPath.P(src)).Length; } catch (Exception) { }
+                    pl.Files.Add(f); pl.Bytes += f.Size;
+                }
+                else if (it.Remove) pl.Removals.Add(new string[] { it.Mod, it.Rel });
+                else { pl.MissingOnHost++; continue; }
+                if (mods.Add(it.Mod)) pl.Mods.Add(it.Mod);
+            }
+            foreach (string m in pl.Mods) pl.WholeBytes += DirBytes(modsDir + "\\" + m);
+            return pl;
+        }
+
+        // host: zips the files of the plan (same mods/<mod>/<rel> layout) + repair.json with "remove". Returns the number of files in it.
+        public static int BuildRepairFiles(string hostRoot, RepairFilePlan plan, string outZip, Action<string> log, Action<double, string> prog, Func<bool> aborted)
+        {
+            if (plan.Files.Count == 0 && plan.Removals.Count == 0) throw new Exception("Нечего собирать: у тебя нет ни одного из нужных файлов.");
+            string modsDir = System.IO.Path.GetFullPath(hostRoot).TrimEnd('\\') + @"\GAMMA\mods";
+            List<string> names = new List<string>(), srcs = new List<string>(), remove = new List<string>();
+            foreach (RepairFile f in plan.Files)
+            {
+                names.Add("mods/" + f.Mod + "/" + f.Rel); srcs.Add(modsDir + "\\" + f.Mod + "\\" + f.Rel.Replace('/', '\\'));
+            }
+            foreach (string[] r in plan.Removals) remove.Add("mods/" + r[0] + "/" + r[1]);
+            WriteRepairZip(outZip, names, srcs, plan.Mods, remove, prog, aborted);
+            if (log != null) log("Файл починки (только нужные файлы): " + names.Count + " файлов, убрать у друга " + remove.Count);
+            return names.Count;
+        }
+
+        // names[i] = entry name, srcs[i] = file of the host. remove != null = a light file (kind repairFiles, format 2)
+        static void WriteRepairZip(string outZip, List<string> names, List<string> srcs, List<string> mods, List<string> remove, Action<double, string> prog, Func<bool> aborted)
+        {
             long grand = 0;
-            foreach (string s in srcs) { try { grand += new FileInfo(s).Length; } catch (Exception) { } }
+            foreach (string s in srcs) { try { grand += new FileInfo(LongPath.P(System.IO.Path.GetFullPath(s))).Length; } catch (Exception) { } }
             string outDir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(outZip));
             Directory.CreateDirectory(outDir);
             string tmp = outZip + ".tmp";
@@ -617,14 +915,15 @@ namespace GammaCoop
                     byte[] buf = new byte[81920];
                     for (int i = 0; i < names.Count; i++)
                     {
+                        string sp = LongPath.P(System.IO.Path.GetFullPath(srcs[i]));
                         ZipArchiveEntry e = z.CreateEntry(names[i], CompressionLevel.Optimal);
-                        DateTime lw = File.GetLastWriteTime(srcs[i]);
+                        DateTime lw = File.GetLastWriteTime(sp);
                         if (lw.Year < 1980 || lw.Year > 2099) lw = DateTime.Now;
                         e.LastWriteTime = lw;
                         long size = 0;
                         using (SHA256 h = SHA256.Create())
                         using (Stream o = e.Open())
-                        using (FileStream src = new FileStream(srcs[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        using (FileStream src = new FileStream(sp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                         {
                             int n;
                             while ((n = src.Read(buf, 0, buf.Length)) > 0)
@@ -641,11 +940,12 @@ namespace GammaCoop
                         if (prog != null) prog(grand > 0 ? Math.Min(1.0, (double)bytes / grand) : 1.0, "сжимаю файлы: " + (i + 1) + " / " + names.Count);
                     }
                     Dictionary<string, object> man = new Dictionary<string, object>();
-                    man["format"] = 1; man["kind"] = "repair"; man["build"] = BuildName;
+                    man["format"] = remove != null ? 2 : 1; man["kind"] = remove != null ? "repairFiles" : "repair"; man["build"] = BuildName;
                     man["created"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
                     man["sourceComputer"] = Environment.MachineName;
-                    man["mods"] = new List<object>(put.ToArray());
+                    man["mods"] = new List<object>(mods.ToArray());
                     man["files"] = files;
+                    if (remove != null) man["remove"] = new List<object>(remove.ToArray());
                     ZipArchiveEntry me = z.CreateEntry(RepairEntry, CompressionLevel.Optimal);
                     using (Stream o = me.Open())
                     {
@@ -661,15 +961,56 @@ namespace GammaCoop
                 try { if (File.Exists(tmp)) Safety.DeleteFile(outDir, tmp, false); } catch (Exception) { }
                 throw;
             }
-            return put.Count;
         }
 
-        // friend: puts the mod folders of a repair file into GAMMA\mods. Everything is checked first; the old folders go to
-        // GAMMA Coop\backup (same machinery as Apply); a failure or a stop midway removes the half-written folders and moves the old ones back.
+        // like WriteEntry (the hash is checked while writing) but through \\?\ paths: a >260 char destination works
+        static void WriteEntryLong(ZipArchiveEntry e, string dest, string expectSha)
+        {
+            using (Stream s = e.Open())
+            using (FileStream f = new FileStream(LongPath.P(dest), FileMode.Create, FileAccess.Write))
+            using (SHA256 h = SHA256.Create())
+            {
+                byte[] buf = new byte[81920];
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0) { f.Write(buf, 0, n); h.TransformBlock(buf, 0, n, null, 0); }
+                h.TransformFinalBlock(buf, 0, 0);
+                if (expectSha != null && Hex(h.Hash) != expectSha) throw new Exception("Файл починки изменился во время распаковки (не совпала контрольная сумма): " + e.FullName);
+            }
+            try { File.SetLastWriteTime(LongPath.P(dest), e.LastWriteTime.DateTime); } catch (Exception) { }
+        }
+
+        // checked content of a repair file
+        class RepairJob
+        {
+            public bool Light;
+            public List<string> Mods = new List<string>();
+            public List<string> Paths = new List<string>(), Shas = new List<string>(), ModOf = new List<string>(), RelOf = new List<string>();
+            public List<long> Sizes = new List<long>();
+            public List<string[]> Removes = new List<string[]>();   // {mod, rel}
+            public long Total;
+        }
+
+        // "mods/<mod>/<rel>" of a repair file -> {mod, rel}; throws when it is not a plain path of one of the listed mods
+        static string[] SplitRepairPath(string p, List<string> mods)
+        {
+            if (!p.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) throw new Exception("в файле починки лишний путь: " + p);
+            string rest = p.Substring(5);
+            int sl = rest.IndexOf('/');
+            string first = sl <= 0 ? "" : rest.Substring(0, sl);
+            if (sl <= 0 || !mods.Exists(delegate (string m) { return string.Equals(m, first, StringComparison.OrdinalIgnoreCase); })) throw new Exception("в файле починки лишний файл: " + p);
+            string rel = rest.Substring(sl + 1);
+            if (!Integrity.RelOk(rel)) throw new Exception("в файле починки недопустимый путь: " + p);
+            return new string[] { first, rel };
+        }
+
+        // friend: applies a repair file. Everything is checked first (paths, checksums); nothing is deleted: replaced files / mod folders go to
+        // GAMMA Coop\backup, extra files to GAMMA Coop\removed_extras. A failure or a stop midway undoes everything this run did.
+        // kind repair = whole mod folders replaced; kind repairFiles = only the listed files replaced, the listed extras moved away.
         // Returns false when stopped.
         public static bool ApplyRepair(string zipPath, string root, Action<string> log, Action<double, string> prog, Func<bool> aborted)
         {
-            string modsDir = System.IO.Path.Combine(root, @"GAMMA\mods");
+            string rootFull = System.IO.Path.GetFullPath(root).TrimEnd('\\');
+            string modsDir = rootFull + @"\GAMMA\mods";
             using (ZipArchive z = ZipFile.OpenRead(zipPath))
             {
                 ZipArchiveEntry me = z.GetEntry(RepairEntry);
@@ -677,93 +1018,45 @@ namespace GammaCoop
                 string txt;
                 using (StreamReader r = new StreamReader(me.Open(), new UTF8Encoding(false), true)) txt = r.ReadToEnd();
                 Dictionary<string, object> d = Ser().DeserializeObject(txt) as Dictionary<string, object>;
-                if (d == null || Str(d, "kind") != "repair") throw new Exception("это не файл починки");
-                List<string> mods = new List<string>();
+                string kind = d == null ? "" : Str(d, "kind");
+                if (kind != "repair" && kind != "repairFiles") throw new Exception("это не файл починки");
+                RepairJob j = new RepairJob();
+                j.Light = kind == "repairFiles";
                 IEnumerable ml = d.ContainsKey("mods") ? d["mods"] as IEnumerable : null;
-                if (ml != null) foreach (object o in ml) if (o != null) mods.Add(o.ToString());
+                if (ml != null) foreach (object o in ml) if (o != null) j.Mods.Add(o.ToString());
                 IEnumerable fl = d.ContainsKey("files") ? d["files"] as IEnumerable : null;
-                if (mods.Count == 0 || fl == null) throw new Exception("файл починки пуст");
-                foreach (string m in mods)
-                {
-                    if (!ValidName(m) || m == McmModName || m == CoopMcmMod) throw new Exception("в файле починки недопустимое имя мода: " + m);
-                    Dest(modsDir, m);
-                }
-                List<string> paths = new List<string>(), shas = new List<string>();
-                List<long> sizes = new List<long>();
-                long total = 0;
+                IEnumerable rl = d.ContainsKey("remove") ? d["remove"] as IEnumerable : null;
+                if (j.Mods.Count == 0 || fl == null) throw new Exception("файл починки пуст");
+                foreach (string m in j.Mods)
+                    if (!Integrity.ModOk(m)) throw new Exception("в файле починки недопустимое имя мода: " + m);
                 foreach (object o in fl)
                 {
                     Dictionary<string, object> fd = o as Dictionary<string, object>;
                     if (fd == null) continue;
                     string p = Str(fd, "path");
-                    if (!p.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) throw new Exception("в файле починки лишний путь: " + p);
-                    string rest = p.Substring(5);
-                    int sl = rest.IndexOf('/');
-                    string first = sl < 0 ? rest : rest.Substring(0, sl);
-                    if (sl < 0 || !mods.Exists(delegate (string m) { return string.Equals(m, first, StringComparison.OrdinalIgnoreCase); })) throw new Exception("в файле починки лишний файл: " + p);
-                    Dest(modsDir, rest);
+                    string[] mr = SplitRepairPath(p, j.Mods);
                     long sz = 0; long.TryParse(Str(fd, "size"), NumberStyles.Integer, CultureInfo.InvariantCulture, out sz);
-                    paths.Add(p); shas.Add(Str(fd, "sha256").ToLowerInvariant()); sizes.Add(sz); total += sz;
+                    j.Paths.Add(p); j.Shas.Add(Str(fd, "sha256").ToLowerInvariant()); j.Sizes.Add(sz); j.Total += sz; j.ModOf.Add(mr[0]); j.RelOf.Add(mr[1]);
                 }
-                if (paths.Count == 0) throw new Exception("файл починки пуст");
+                if (rl != null) foreach (object o in rl) if (o != null) j.Removes.Add(SplitRepairPath(o.ToString(), j.Mods));
+                if (j.Paths.Count == 0 && !(j.Light && j.Removes.Count > 0)) throw new Exception("файл починки пуст");
                 long done = 0;
-                for (int i = 0; i < paths.Count; i++)
+                for (int i = 0; i < j.Paths.Count; i++)
                 {
                     if (aborted()) return false;
-                    ZipArchiveEntry e = z.GetEntry(paths[i]);
-                    if (e == null) throw new Exception("в файле починки нет " + paths[i]);
+                    ZipArchiveEntry e = z.GetEntry(j.Paths[i]);
+                    if (e == null) throw new Exception("в файле починки нет " + j.Paths[i]);
                     string sha;
                     using (Stream s = e.Open()) sha = Sha(s);
-                    if (sha != shas[i]) throw new Exception("Файл починки повреждён: не совпала контрольная сумма " + paths[i] + ". Скопируй файл заново.");
-                    done += sizes[i];
-                    if (total > 0) prog(0.4 * done / total, "проверка файла починки");
+                    if (sha != j.Shas[i]) throw new Exception("Файл починки повреждён: не совпала контрольная сумма " + j.Paths[i] + ". Скопируй файл заново.");
+                    done += j.Sizes[i];
+                    if (j.Total > 0) prog(0.4 * done / j.Total, "проверка файла починки");
                 }
-                log("Починка: контрольные суммы " + paths.Count + " файлов совпали, модов " + mods.Count);
+                log("Починка: контрольные суммы " + j.Paths.Count + " файлов совпали, модов " + j.Mods.Count + (j.Light ? ", убрать лишних " + j.Removes.Count : ""));
 
-                Directory.CreateDirectory(modsDir);
+                Directory.CreateDirectory(LongPath.P(modsDir));
                 Safety.GuardWrite(root, modsDir);
-                string stamp = System.IO.Path.Combine(root, @"GAMMA Coop\backup\" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
-                string backupDir = stamp;
-                for (int n = 2; Directory.Exists(backupDir); n++) backupDir = stamp + "-" + n;
-                int bDirs = 0, bFiles = 0;
-                MoveLog = new List<string[]>();
-                bool ok = false;
-                try
-                {
-                    foreach (string m in mods)
-                    {
-                        string md = System.IO.Path.Combine(modsDir, m);
-                        if (Directory.Exists(md)) BackupMove(root, backupDir, md, true, ref bDirs, ref bFiles);
-                    }
-                    done = 0;
-                    for (int i = 0; i < paths.Count; i++)
-                    {
-                        if (aborted()) return false;
-                        string dest = Dest(modsDir, paths[i].Substring(5));
-                        Safety.GuardWrite(root, dest, false);
-                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
-                        WriteEntry(z.GetEntry(paths[i]), dest, shas[i]);
-                        done += sizes[i];
-                        if (total > 0) prog(0.4 + 0.58 * done / total, "распаковка");
-                    }
-                    ok = true;
-                }
-                finally
-                {
-                    if (!ok)
-                    {
-                        // half-written folders out, the old ones back
-                        foreach (string m in mods)
-                        {
-                            try { Safety.DeleteDir(root, System.IO.Path.Combine(modsDir, m)); } catch (Exception e) { log("Не удалось убрать недописанный мод " + m + ": " + e.Message); }
-                        }
-                        UndoMoves(log);
-                        log("Починка остановлена: старые моды возвращены");
-                    }
-                    MoveLog = null;
-                }
-                log("Починка: заменено модов " + mods.Count + (bDirs > 0 ? ", старые в " + backupDir : ""));
-                if (bDirs > 0) TrimBackups(root, log);
+                if (!(j.Light ? ApplyLightFiles(z, j, root, rootFull, modsDir, log, prog, aborted) : ApplyWholeMods(z, j, root, rootFull, modsDir, log, prog, aborted))) return false;
             }
             try
             {
@@ -771,6 +1064,142 @@ namespace GammaCoop
                 File.AppendAllText(ap, System.IO.Path.GetFileName(zipPath) + "\r\n", new UTF8Encoding(false));
             }
             catch (Exception) { }
+            return true;
+        }
+
+        // kind repairFiles: only the listed files. The old file of the same path goes to backup, the new one is written (hash checked while writing),
+        // the extras go to removed_extras. Never touches a whole mod folder.
+        static bool ApplyLightFiles(ZipArchive z, RepairJob j, string root, string rootFull, string modsDir, Action<string> log, Action<double, string> prog, Func<bool> aborted)
+        {
+            string coopDir = rootFull + @"\GAMMA Coop";
+            string backupDir = Integrity.FreshDir(rootFull, "backup", "yyyyMMdd-HHmmss");
+            string removedDir = j.Removes.Count > 0 ? Integrity.FreshDir(rootFull, "removed_extras", "yyyyMMdd-HHmm") : null;
+            List<string> written = new List<string>(), made = new List<string>();
+            List<string[]> moves = new List<string[]>();       // {from, to}
+            HashSet<string> guarded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int replaced = 0, removed = 0;
+            bool ok = false;
+            try
+            {
+                long done = 0;
+                for (int i = 0; i < j.Paths.Count; i++)
+                {
+                    if (aborted()) return false;
+                    string mod = j.ModOf[i], rel = j.RelOf[i].Replace('/', '\\');
+                    string modDir = modsDir + "\\" + mod, dest = modDir + "\\" + rel;
+                    if (guarded.Add(mod)) Safety.GuardWrite(rootFull, modDir, false);
+                    Integrity.GuardFile(modDir, dest);
+                    if (File.Exists(LongPath.P(dest)))
+                    {
+                        string bd = backupDir + @"\GAMMA\mods\" + mod + "\\" + rel;
+                        Integrity.MakeDirs(LongPath.Parent(bd), coopDir, made);
+                        File.Move(LongPath.P(dest), LongPath.P(bd));
+                        moves.Add(new string[] { dest, bd });
+                        replaced++;
+                    }
+                    Integrity.MakeDirs(LongPath.Parent(dest), modsDir, made);
+                    written.Add(dest);
+                    WriteEntryLong(z.GetEntry(j.Paths[i]), dest, j.Shas[i]);
+                    done += j.Sizes[i];
+                    if (j.Total > 0) prog(0.4 + 0.58 * done / j.Total, "распаковка");
+                }
+                foreach (string[] rm in j.Removes)
+                {
+                    if (aborted()) return false;
+                    string mod = rm[0], rel = rm[1].Replace('/', '\\');
+                    string modDir = modsDir + "\\" + mod, src = modDir + "\\" + rel;
+                    if (guarded.Add(mod)) Safety.GuardWrite(rootFull, modDir, false);
+                    Integrity.GuardFile(modDir, src);
+                    if (!File.Exists(LongPath.P(src))) { log("Лишнего файла уже нет: " + mod + "\\" + rel); continue; }
+                    string to = removedDir + "\\" + mod + "\\" + rel;
+                    Integrity.MakeDirs(LongPath.Parent(to), coopDir, made);
+                    File.Move(LongPath.P(src), LongPath.P(to));
+                    moves.Add(new string[] { src, to });
+                    removed++;
+                }
+                ok = true;
+            }
+            finally
+            {
+                if (!ok)
+                {
+                    // new files out, old / extra files back, folders made by this run (empty by now) out
+                    for (int i = written.Count - 1; i >= 0; i--)
+                    {
+                        try { File.Delete(LongPath.P(written[i])); } catch (Exception e) { log("Не удалось убрать недописанный файл " + written[i] + ": " + e.Message); }
+                    }
+                    for (int i = moves.Count - 1; i >= 0; i--)
+                    {
+                        try { File.Move(LongPath.P(moves[i][1]), LongPath.P(moves[i][0])); } catch (Exception e) { log("Не удалось вернуть " + moves[i][0] + ": " + e.Message); }
+                    }
+                    for (int i = made.Count - 1; i >= 0; i--)
+                    {
+                        try { Directory.Delete(LongPath.P(made[i]), false); } catch (Exception) { }
+                    }
+                    log("Починка остановлена: старые файлы возвращены");
+                }
+            }
+            log("Починка: заменено файлов " + j.Paths.Count + ", убрано лишних файлов настроек " + removed + (replaced > 0 ? ", старые в " + backupDir : "") + (removed > 0 ? ", лишние в " + removedDir : ""));
+            if (replaced > 0) TrimBackups(root, log);
+            return true;
+        }
+
+        // kind repair: whole mod folders. The old folders go to backup (same machinery as Apply), the new ones are written file by file.
+        static bool ApplyWholeMods(ZipArchive z, RepairJob j, string root, string rootFull, string modsDir, Action<string> log, Action<double, string> prog, Func<bool> aborted)
+        {
+            string backupDir = Integrity.FreshDir(rootFull, "backup", "yyyyMMdd-HHmmss");
+            int bDirs = 0, bFiles = 0;
+            MoveLog = new List<string[]>();
+            List<string> mine = new List<string>();     // mod folders this run moved away or created: only those are removed again on a failure
+            List<string> made = new List<string>();
+            HashSet<string> guarded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool ok = false;
+            try
+            {
+                foreach (string m in j.Mods)
+                {
+                    string md = modsDir + "\\" + m;
+                    if (Directory.Exists(LongPath.P(md))) BackupMove(root, backupDir, md, true, ref bDirs, ref bFiles);
+                    mine.Add(m);
+                }
+                long done = 0;
+                for (int i = 0; i < j.Paths.Count; i++)
+                {
+                    if (aborted()) return false;
+                    string mod = j.ModOf[i];
+                    string modDir = modsDir + "\\" + mod, dest = modDir + "\\" + j.RelOf[i].Replace('/', '\\');
+                    if (guarded.Add(mod)) Safety.GuardWrite(rootFull, modDir, false);
+                    Integrity.GuardFile(modDir, dest);
+                    Integrity.MakeDirs(LongPath.Parent(dest), modsDir, made);
+                    WriteEntryLong(z.GetEntry(j.Paths[i]), dest, j.Shas[i]);
+                    done += j.Sizes[i];
+                    if (j.Total > 0) prog(0.4 + 0.58 * done / j.Total, "распаковка");
+                }
+                ok = true;
+            }
+            finally
+            {
+                if (!ok)
+                {
+                    // half-written folders out, the old ones back
+                    foreach (string m in mine)
+                    {
+                        string md = modsDir + "\\" + m;
+                        try
+                        {
+                            Safety.GuardWrite(rootFull, md, false);
+                            if (Directory.Exists(LongPath.P(md))) Directory.Delete(LongPath.P(md), true);
+                        }
+                        catch (Exception e) { log("Не удалось убрать недописанный мод " + m + ": " + e.Message); }
+                    }
+                    UndoMoves(log);
+                    try { Integrity.PruneEmpty(backupDir); } catch (Exception) { }
+                    log("Починка остановлена: старые моды возвращены");
+                }
+                MoveLog = null;
+            }
+            log("Починка: заменено модов " + j.Mods.Count + (bDirs > 0 ? ", старые в " + backupDir : ""));
+            if (bDirs > 0) TrimBackups(root, log);
             return true;
         }
 

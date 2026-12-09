@@ -256,7 +256,9 @@ namespace GammaCoop
                 else
                 {
                     Ln(l, c, "Проверка целостности: проблемы в " + cr.Bad.Count + " модах — игра может вылетать.", CWarn);
-                    Ln(l, c, "Попроси хоста: Сохранить моды для починки → " + NameList(cr.BadNames(), 3), CWarn);
+                    List<string> hn = cr.HostNames();
+                    if (hn.Count > 0) Ln(l, c, "Попроси хоста: Сохранить моды для починки → " + NameList(hn, 3), CWarn);
+                    if (cr.ExtraConfigs > 0) Ln(l, c, "Лишние файлы настроек: " + cr.ExtraConfigs + " — из-за них xrRazom не пускает в игру. Убрать: [5] Проверить целостность → [X]", CWarn);
                     if (cr.CopyPath.Length > 0) Ln(l, c, "Файл для хоста: " + cr.CopyPath, CMuted);
                 }
             }

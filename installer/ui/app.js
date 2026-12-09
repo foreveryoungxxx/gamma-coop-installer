@@ -104,7 +104,7 @@ const NAV = [
 ];
 const KIND_NAV = {
   rootList: 'load', askRoot: 'load', buildList: 'load', diff: 'load', same: 'load', fullSync: 'load', closeGame: 'load', pending: 'load',
-  profilePick: 'save', saved: 'save', integrity: 'integrity', repairOffer: 'repair', repairConfirm: 'repair',
+  profilePick: 'save', saved: 'save', integrity: 'integrity', extrasConfirm: 'integrity', repairOffer: 'repair', repairConfirm: 'repair',
   addModPick: 'addmod', addModChoose: 'addmod', addModConfirm: 'addmod', addModExists: 'addmod', addModFomod: 'addmod', addModDone: 'addmod',
   keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', settings: 'settings', moveCheck: 'settings', moveDone: 'settings', team: 'team', achievements: 'achievements', selfUpdate: 'settings', rendererPick: 'settings', movePending: 'settings', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
 };
@@ -291,16 +291,28 @@ const KINDS = {
     const d = p.data || {};
     let h = '<div class="stack">';
     if (d.ok) {
-      h += panel('', '<div class="big-ok">' + statusIco('ok', true) + '<div><h2 class="t-ok">Всё целое</h2><div class="t-text" style="margin-top:6px">Не нашёл ни пропавших, ни изменённых файлов</div></div></div><div class="mono t-muted mt">' + esc(d.stats + ' · ' + d.how) + '</div>') +
+      h += panel('', '<div class="big-ok">' + statusIco('ok', true) + '<div><h2 class="t-ok">Всё целое</h2><div class="t-text" style="margin-top:6px">Не нашёл ни пропавших, ни изменённых файлов</div></div></div><div class="mono t-muted mt">' + esc(d.stats + ' · ' + d.how) + '</div>') + (d.moved ? callout('ok', '<p>' + esc(d.moved) + '</p>', '', 'big') : '') +
         '<div class="p t-text">Это не значит, что игра точно не вылетит, но моды на месте и такие же, как у хоста.</div>';
     } else {
       h += panel('', '<div class="big-ok">' + statusIco('bad', true) + '<div><h2 class="t-bad">Найдены проблемы в модах: ' + d.bad.length + '</h2><div class="mono t-muted" style="margin-top:8px">' + esc(d.stats + ' · ' + d.how) + '</div></div></div>');
-      h += callout('warn', '<p>' + esc(d.askHost) + '</p>', '', 'big');
+      if (d.moved) h += callout('ok', '<p>' + esc(d.moved) + '</p>', '', 'big');
+      if (d.extras > 0) {
+        h += callout('warn', '<p>Лишних файлов настроек: <b>' + d.extras + '</b> — из-за них xrRazom не пускает в игру. Кнопка «Убрать лишние файлы настроек» перенесёт их в GAMMA Coop\\removed_extras (не удаляя).</p>' +
+          '<div class="mono t-text mt" style="font-size:12px">' + d.extraList.map(esc).join('<br>') + (d.extraMore > 0 ? '<br><span class="t-dim">…и ещё ' + d.extraMore + '</span>' : '') + '</div>', 'Лишние файлы настроек', 'big');
+        if (!d.needHost) h += callout('ok', '<p>Хост не нужен: это чинится кнопкой «Убрать лишние файлы настроек» у тебя, потом я проверю моды ещё раз.</p>', '', 'big');
+      }
+      if (d.askHost) h += callout('warn', '<p>' + esc(d.askHost) + '</p>', '', 'big');
       if (d.copyPath) h += '<div><div class="ph">Файл для хоста:</div>' + pathbox(d.copyPath, true) + '</div>';
       else if (d.reportPath) h += '<div><div class="ph">Отчёт:</div>' + pathbox(d.reportPath, true) + '</div>';
       h += '<div class="list">' + d.bad.map(b => '<div class="li" style="cursor:default"><div class="top"><span class="grow t-text">' + esc(b.name) + '</span>' + badge(b.what, 'bad') + '</div>' + (b.example ? '<div class="mono t-muted" style="margin-top:6px;font-size:12px">напр. ' + esc(b.example) + '</div>' : '') + '</div>').join('') + '</div>';
     }
     return h + '</div>';
+  },
+  extrasConfirm(p) {
+    const d = p.data || {};
+    return '<div class="stack">' + panel('', lines(p.lines)) + '<div class="ph">Файлы (' + d.count + ')</div><div class="list">' +
+      (d.list || []).map(x => '<div class="li" style="cursor:default"><span class="mono t-text" style="font-size:12px">' + esc(x) + '</span></div>').join('') + '</div>' +
+      (d.more > 0 ? '<div class="t-dim sm-t">…и ещё ' + d.more + '</div>' : '') + '</div>';
   },
   keys: keysPage, gfx: gfxPage,
   crashes(p) {
