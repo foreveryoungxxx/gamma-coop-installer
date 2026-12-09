@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "groups": [
+    { "id": "launcher", "title": "Лаунчер" },
+    { "id": "team", "title": "Инвиктус и команда" },
+    { "id": "money", "title": "Деньги" },
+    { "id": "zone", "title": "Зона" },
+    { "id": "monolith", "title": "Монолит" },
+    { "id": "killer", "title": "Наёмники" },
+    { "id": "bandit", "title": "Бандиты" },
+    { "id": "dolg", "title": "Долг" },
+    { "id": "freedom", "title": "Свобода" },
+    { "id": "stalker", "title": "Одиночки" },
+    { "id": "csky", "title": "Чистое Небо" },
+    { "id": "ecolog", "title": "Учёные" },
+    { "id": "army", "title": "Военные" }
+  ],
+  "items": [
+    { "id": "sync_clean", "group": "launcher", "title": "Синхронисты", "desc": "10 сессий подряд без конфликтов модов", "stat": "sync_clean_best", "goal": 10, "secret": false },
+    { "id": "black_box", "group": "launcher", "title": "Чёрный ящик", "desc": "Первый вылет, лог сохранён", "stat": "crashes", "goal": 1, "secret": false },
+    { "id": "no_crash", "group": "launcher", "title": "Без вылетов", "desc": "5 часов подряд без вылета", "stat": "no_crash_best_min", "goal": 300, "secret": false },
+    { "id": "photographer", "group": "launcher", "title": "Фотограф", "desc": "Сделать 100 скриншотов", "stat": "screenshots", "goal": 100, "secret": false },
+    { "id": "launcher_addict", "group": "launcher", "title": "Лаунчер-зависимый", "desc": "Открыть лаунчер 100 раз", "stat": "launches", "goal": 100, "secret": true },
+
+    { "id": "invictus_win", "group": "team", "title": "Непобедимые", "desc": "Пройти G.A.M.M.A. на Инвиктусе, и чтобы никто не умер", "stat": "game.invictus_wins", "goal": 1, "secret": false },
+    { "id": "restart_1", "group": "team", "title": "Начнём сначала", "desc": "Забег на Инвиктусе сгорел: кто-то умер насовсем", "stat": "game.runs_burned", "goal": 1, "secret": false },
+    { "id": "restart_5", "group": "team", "title": "Опять сначала", "desc": "Забег на Инвиктусе сгорел 5 раз", "stat": "game.runs_burned", "goal": 5, "secret": false },
+    { "id": "restart_10", "group": "team", "title": "Вечные новички", "desc": "Забег на Инвиктусе сгорел 10 раз", "stat": "game.runs_burned", "goal": 10, "secret": false },
+    { "id": "nanny", "group": "team", "title": "Нянька", "desc": "Поднять друзей 50 раз", "stat": "game.revives", "goal": 50, "secret": false },
+    { "id": "last_breath", "group": "team", "title": "На последнем издыхании", "desc": "Поднять друга, когда у тебя меньше 10% здоровья", "stat": "game.revives_low_hp", "goal": 1, "secret": false },
+    { "id": "brothers", "group": "team", "title": "Братья по Зоне", "desc": "50 часов в коопе с одним и тем же другом", "stat": "game.coop_hours_best_friend", "goal": 50, "secret": false },
+    { "id": "friendly_fire", "group": "team", "title": "Свой своего", "desc": "Случайно ранить друга 10 раз", "stat": "game.friendly_wounds", "goal": 10, "secret": false },
+    { "id": "saboteur", "group": "team", "title": "Диверсант", "desc": "Подорвать или ранить гранатой друга хотя бы раз", "stat": "game.friendly_grenade", "goal": 1, "secret": false },
+    { "id": "wrong_button", "group": "team", "title": "Не та кнопка", "desc": "Умереть в первые 5 минут забега", "stat": "game.early_death", "goal": 1, "secret": true },
+    { "id": "loner", "group": "team", "title": "Одиночка", "desc": "Пройти Инвиктус соло", "stat": "game.invictus_wins_solo", "goal": 1, "secret": true },
+
+    { "id": "miser", "group": "money", "title": "Жмот", "desc": "7 реальных дней не передавать друзьям ни рубля", "stat": "game.no_transfer_days", "goal": 7, "secret": false },
+    { "id": "patron", "group": "money", "title": "Меценат", "desc": "Передать друзьям 100 000 RU", "stat": "game.money_given", "goal": 100000, "secret": false },
+    { "id": "obshchak", "group": "money", "title": "Общак", "desc": "Каждый в команде хоть раз передал деньги каждому", "stat": "game.team_all_paid", "goal": 1, "secret": false },
+
+    { "id": "tourist", "group": "zone", "title": "Турист", "desc": "Побывать во всех локациях", "stat": "game.locations_visited", "goal": 20, "secret": false },
+    { "id": "veteran", "group": "zone", "title": "Ветеран", "desc": "100 часов в Зоне", "stat": "play_min", "goal": 6000, "secret": false },
+    { "id": "hunter", "group": "zone", "title": "Охотник", "desc": "Убить 500 мутантов", "stat": "game.mutant_kills", "goal": 500, "secret": false },
+    { "id": "pripyat", "group": "zone", "title": "Кордон — Припять", "desc": "Дойти до Припяти всей командой", "stat": "game.team_in_pripyat", "goal": 1, "secret": false },
+    { "id": "jaeger", "group": "zone", "title": "Егерь", "desc": "Убить по 10 мутантов каждого вида в Зоне", "stat": "game.mutant_species_done", "goal": 20, "secret": false },
+    { "id": "meteorologist", "group": "zone", "title": "Метеоролог", "desc": "Пережить 25 выбросов", "stat": "game.emissions_survived", "goal": 25, "secret": false },
+    { "id": "psi_proof", "group": "zone", "title": "Пси-стойкий", "desc": "Пережить 10 пси-штормов", "stat": "game.psi_storms_survived", "goal": 10, "secret": false },
+    { "id": "collector", "group": "zone", "title": "Коллекционер", "desc": "Найти 30 разных видов артефактов", "stat": "game.artifact_kinds", "goal": 30, "secret": false },
+    { "id": "hoarder", "group": "zone", "title": "Барахольщик", "desc": "Вес рюкзака больше 80 кг, и ты всё ещё идёшь", "stat": "game.overweight_walk", "goal": 1, "secret": false },
+    { "id": "no_armor", "group": "zone", "title": "Без брони", "desc": "Пройти локацию целиком без брони", "stat": "game.no_armor_location", "goal": 1, "secret": true },
+    { "id": "smeshariki", "group": "zone", "title": "Опытный смешарик", "desc": "1000 часов в Зоне суммарно", "stat": "play_min", "goal": 60000, "secret": true },
+
+    { "id": "true_prophet", "group": "monolith", "title": "Истинный Пророк", "desc": "Убить 200 людей во имя Монолита", "stat": "game.faction_kills.monolith", "goal": 200, "secret": false },
+    { "id": "voice_of_stone", "group": "monolith", "title": "Голос Камня", "desc": "Дойти до ЧАЭС за Монолит", "stat": "game.monolith_reached_chaes", "goal": 1, "secret": false },
+    { "id": "fanatic", "group": "monolith", "title": "Фанатик", "desc": "Ни разу не сменить группировку за забег", "stat": "game.monolith_no_faction_change", "goal": 1, "secret": false },
+
+    { "id": "agent47", "group": "killer", "title": "Агент 47", "desc": "Выполнить 50 заказов на убийство", "stat": "game.contracts_done", "goal": 50, "secret": false },
+    { "id": "nothing_personal", "group": "killer", "title": "Ничего личного", "desc": "Убить по заказу бывшего «своего»", "stat": "game.contract_ex_friend", "goal": 1, "secret": false },
+    { "id": "prepay", "group": "killer", "title": "Предоплата", "desc": "Заработать 1 000 000 RU на заказах", "stat": "game.contract_money", "goal": 1000000, "secret": false },
+
+    { "id": "bandit_pockets", "group": "bandit", "title": "Слышь, чушпан, карманы вывернул", "desc": "Собрать 5 000 RU с убитых за 1 час игры", "stat": "game.bandit_best_hour_ru", "goal": 5000, "secret": false },
+    { "id": "gop_stop", "group": "bandit", "title": "Гоп-стоп", "desc": "Обыскать 100 тел", "stat": "game.bodies_looted", "goal": 100, "secret": false },
+    { "id": "kidala", "group": "bandit", "title": "Кидала", "desc": "Продать торговцу 50 чужих стволов", "stat": "game.bandit_sold_foreign_guns", "goal": 50, "secret": false },
+
+    { "id": "dolg_above_all", "group": "dolg", "title": "Долг превыше всего", "desc": "Убить 300 мутантов", "stat": "game.dolg_mutant_kills", "goal": 300, "secret": false },
+    { "id": "no_to_freedom", "group": "dolg", "title": "Нет — Свободе", "desc": "Убить 50 бойцов Свободы", "stat": "game.faction_kills.freedom", "goal": 50, "secret": false },
+
+    { "id": "freedom_to_zone", "group": "freedom", "title": "Свободу Зоне", "desc": "Убить 50 бойцов Долга", "stat": "game.faction_kills.dolg", "goal": 50, "secret": false },
+    { "id": "botanist", "group": "freedom", "title": "Ботаник", "desc": "20 раз полечиться травкой или выпить", "stat": "game.freedom_herb_uses", "goal": 20, "secret": false },
+
+    { "id": "own_master", "group": "stalker", "title": "Сам себе хозяин", "desc": "Выполнить 50 заданий от торговцев и одиночек", "stat": "game.stalker_tasks", "goal": 50, "secret": false },
+
+    { "id": "swamp_child", "group": "csky", "title": "Дитя болот", "desc": "Пережить 30 выбросов", "stat": "game.emissions_survived_csky", "goal": 30, "secret": false },
+
+    { "id": "lab_assistant", "group": "ecolog", "title": "Лаборант", "desc": "Сдать 50 артефактов или 30 частей мутантов", "stat": "game.ecolog_delivered", "goal": 50, "secret": false },
+
+    { "id": "charter", "group": "army", "title": "Устав", "desc": "Убить 100 сталкеров и бандитов, ни одного военного", "stat": "game.army_clean_kills", "goal": 100, "secret": false }
+  ]
+}

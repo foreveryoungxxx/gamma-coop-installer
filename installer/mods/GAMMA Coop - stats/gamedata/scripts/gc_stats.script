@@ -1,0 +1,812 @@
+--[[
+  GAMMA Coop - stats writer.
+  Maintains <savedgames>\gc_stats.json (numbers only, flags as 1/0) for the GAMMA Coop
+  launcher's achievements. Internal bookkeeping (run ids, sets, per-friend timers)
+  lives in <savedgames>\gc_stats_state.json, which the launcher does not read.
+  Counters are per PC and accumulate across saves and runs (file is read at start).
+  Everything is defensive: every callback body is in pcall, foreign functions are
+  wrapped only when they exist and the original is always called. Works without
+  xrRazom (solo): Xrr* globals are only touched inside pcall / behind nil checks.
+  See README.md next to gamedata for the hooks per key.
+]]
+
+local STATS_FILE = "gc_stats.json"
+local STATE_FILE = "gc_stats_state.json"
+local FLUSH_MS = 5000
+local EARLY_DEATH_SECS = 300       -- burn within 5 real minutes of the run's first load
+local NO_ARMOR_MIN_SECS = 600      -- min real stay on a level for "no armor location"
+local WOUND_THROTTLE_MS = 2000     -- one friendly "wound" per 2 s (bullets/pellets spam hits)
+
+local S, I                         -- S = public stats, I = internal state
+local loaded = false
+local dirty = false
+local last_flush = 0
+local next_tick = 0
+local tick_n = 0
+local last_tick_os = nil
+local wrapped = {}
+local err_count = 0
+
+-- ---------------------------------------------------------------- utils
+-- Safe global read (xrRazom globals do not exist in solo play).
+local function G(name) return rawget(_G, name) end
+
+local function dbg(msg)
+	if err_count < 20 then
+		err_count = err_count + 1
+		pcall(printf, "[gc_stats] %s", tostring(msg))
+	end
+end
+
+local function safe(name, fn)
+	return function(...)
+		local ok, err = pcall(fn, ...)
+		if not ok then dbg(name .. ": " .. tostring(err)) end
+	end
+end
+
+local function esc(s)
+	s = tostring(s or "")
+	s = string.gsub(s, "\\", "\\\\")
+	s = string.gsub(s, '"', '\\"')
+	s = string.gsub(s, "%c", " ")
+	return s
+end
+
+-- --------------------------------------------------------------- JSON
+local function ser(v, out)
+	local t = type(v)
+	if t == "number" then
+		if v ~= v or v == math.huge or v == -math.huge then v = 0 end
+		if v == math.floor(v) then
+			out[#out + 1] = string.format("%.0f", v)
+		else
+			out[#out + 1] = string.format("%.3f", v)
+		end
+	elseif t == "table" then
+		local keys = {}
+		for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+		table.sort(keys)
+		out[#out + 1] = "{"
+		for n, k in ipairs(keys) do
+			if n > 1 then out[#out + 1] = "," end
+			out[#out + 1] = '"' .. esc(k) .. '":'
+			ser(v[k], out)
+		end
+		out[#out + 1] = "}"
+	else
+		out[#out + 1] = "0"
+	end
+end
+
+local function to_json(tbl)
+	local out = {}
+	ser(tbl, out)
+	return table.concat(out)
+end
+
+-- Parser for exactly what to_json writes (plus tolerant true/false/null).
+local function parse_json(s)
+	local pos = 1
+	local function ws() pos = string.find(s, "[^ \t\r\n]", pos) or (#s + 1) end
+	local val
+	local function str()
+		local buf = {}
+		pos = pos + 1
+		while true do
+			local c = string.sub(s, pos, pos)
+			if c == "" then error("eof in string") end
+			if c == '"' then pos = pos + 1 break end
+			if c == "\\" then
+				local n = string.sub(s, pos + 1, pos + 1)
+				if n == "n" then c = "\n" elseif n == "t" then c = "\t" else c = n end
+				pos = pos + 2
+			else
+				pos = pos + 1
+			end
+			buf[#buf + 1] = c
+		end
+		return table.concat(buf)
+	end
+	function val()
+		ws()
+		local c = string.sub(s, pos, pos)
+		if c == "{" then
+			local t = {}
+			pos = pos + 1
+			ws()
+			if string.sub(s, pos, pos) == "}" then pos = pos + 1 return t end
+			while true do
+				ws()
+				if string.sub(s, pos, pos) ~= '"' then error("key expected at " .. pos) end
+				local k = str()
+				ws()
+				if string.sub(s, pos, pos) ~= ":" then error(": expected at " .. pos) end
+				pos = pos + 1
+				t[k] = val()
+				ws()
+				local d = string.sub(s, pos, pos)
+				pos = pos + 1
+				if d == "}" then break end
+				if d ~= "," then error(", expected at " .. pos) end
+			end
+			return t
+		elseif c == '"' then
+			return str()
+		elseif string.sub(s, pos, pos + 3) == "true" then pos = pos + 4 return 1
+		elseif string.sub(s, pos, pos + 4) == "false" then pos = pos + 5 return 0
+		elseif string.sub(s, pos, pos + 3) == "null" then pos = pos + 4 return nil
+		else
+			local num = string.match(s, "^-?[%d%.eE%+%-]+", pos)
+			if not num then error("bad value at " .. pos) end
+			pos = pos + #num
+			return tonumber(num) or 0
+		end
+	end
+	local r = val()
+	if type(r) ~= "table" then error("root is not an object") end
+	return r
+end
+
+-- --------------------------------------------------------------- file io
+local base_path
+local function path_of(name)
+	if not base_path then
+		local base = getFS():update_path("$game_saves$", "")
+		local last = string.sub(base, -1)
+		if last ~= "\\" and last ~= "/" then base = base .. "\\" end
+		base_path = base
+	end
+	return base_path .. name
+end
+
+local function read_all(p)
+	local f = io.open(p, "rb")
+	if not f then return nil end
+	local d = f:read("*a")
+	f:close()
+	return d
+end
+
+local function load_table(name)
+	local p = path_of(name)
+	local raw = read_all(p)
+	if not raw or raw == "" then return {} end
+	local ok, res = pcall(parse_json, raw)
+	if ok then return res end
+	dbg("cannot parse " .. name .. ": " .. tostring(res) .. " (kept as .bak)")
+	local f = io.open(p .. ".bak", "wb")
+	if f then f:write(raw) f:close() end
+	return {}
+end
+
+local function write_table(name, tbl)
+	local p = path_of(name)
+	local data = to_json(tbl)
+	-- the game's os.rename/os.remove do nothing in practice (tested 2026-12-09): write the file directly
+	local f2 = io.open(p, "wb")
+	if f2 then
+		f2:write(data)
+		f2:close()
+		return true
+	end
+	return false
+end
+
+-- ---------------------------------------------------------------- state
+local PUBLIC_NUM = {
+	"invictus_wins", "invictus_wins_solo", "invictus_wins_coop", "runs_burned",
+	"revives", "revives_low_hp", "coop_hours_best_friend", "friendly_wounds",
+	"no_transfer_days", "money_given", "locations_visited", "mutant_kills",
+	"mutant_species_done", "emissions_survived", "psi_storms_survived", "artifact_kinds",
+	"contracts_done", "contract_money", "bandit_best_hour_ru", "bodies_looted",
+	"dolg_mutant_kills", "freedom_herb_uses", "stalker_tasks", "emissions_survived_csky",
+	"army_clean_kills",
+}
+local PUBLIC_FLAG = {
+	"early_death", "friendly_grenade", "team_all_paid", "overweight_walk",
+	"no_armor_location", "monolith_reached_chaes", "monolith_no_faction_change",
+}
+local INTERNAL_MAPS = {
+	"runs", "burned", "won", "levels", "species", "kinds", "friend_secs", "paid", "mon_left",
+	"last_fac",
+}
+
+local function ensure_loaded()
+	if loaded then return true end
+	S = load_table(STATS_FILE)
+	I = load_table(STATE_FILE)
+	for _, k in ipairs(PUBLIC_NUM) do if type(S[k]) ~= "number" then S[k] = 0 end end
+	for _, k in ipairs(PUBLIC_FLAG) do if type(S[k]) ~= "number" then S[k] = 0 end end
+	if type(S.faction_kills) ~= "table" then S.faction_kills = {} end
+	for _, k in ipairs({ "monolith", "freedom", "dolg" }) do
+		if type(S.faction_kills[k]) ~= "number" then S.faction_kills[k] = 0 end
+	end
+	for _, k in ipairs(INTERNAL_MAPS) do if type(I[k]) ~= "table" then I[k] = {} end end
+	if type(I.army_clean) ~= "number" then I.army_clean = 0 end
+	if type(I.last_give) ~= "number" then I.last_give = os.time() end -- streak starts at first start
+	loaded = true
+	dirty = true
+	return true
+end
+
+local function bump(tbl, key, n)
+	tbl[key] = (tbl[key] or 0) + (n or 1)
+	dirty = true
+end
+
+local function setmax(tbl, key, v)
+	if v > (tbl[key] or 0) then
+		tbl[key] = v
+		dirty = true
+	end
+end
+
+local function setflag(key)
+	if S[key] ~= 1 then
+		S[key] = 1
+		dirty = true
+	end
+end
+
+local function count_keys(t)
+	local n = 0
+	for _ in pairs(t) do n = n + 1 end
+	return n
+end
+
+local function flush(force)
+	if not loaded then return end
+	if not (dirty or force) then return end
+	local ok, res = pcall(function()
+		local a = write_table(STATS_FILE, S)
+		local b = write_table(STATE_FILE, I)
+		return a and b
+	end)
+	if ok and res then
+		dirty = false
+		last_flush = time_global()
+	else
+		dbg("flush failed: " .. tostring(res))
+		last_flush = time_global() -- do not retry every tick
+	end
+end
+
+-- --------------------------------------------------------------- helpers
+local function actor_fac()
+	local ok, c = pcall(get_actor_true_community)
+	if not ok or not c then return "" end
+	return (string.gsub(string.lower(tostring(c)), "^actor_", ""))
+end
+
+local function comm_of(obj)
+	local ok, c = pcall(function()
+		if character_community then return character_community(obj) end
+		return obj:character_community()
+	end)
+	if not ok or not c then return "" end
+	return (string.gsub(string.lower(tostring(c)), "^actor_", ""))
+end
+
+local function is_dummy(id)
+	if not (G("XrrSessionActive") and G("XrrPlayers")) then return false end
+	local ok, r = pcall(function() return G("XrrPlayers")():IsPlayerDummy(id) end)
+	return ok and r and true or false
+end
+
+local function peer_count()
+	return tonumber(G("XrrPeerCount")) or 0
+end
+
+local function my_nick()
+	if not G("XrrNet") then return nil end
+	local ok, n = pcall(function() return G("XrrNet")():GetNickName() end)
+	if ok and n and n ~= "" then return n end
+	return nil
+end
+
+local function hardcore()
+	local ok, r = pcall(IsHardcoreMode)
+	return ok and r and true or false
+end
+
+local function run_uuid()
+	local ok, u = pcall(function()
+		local st = alife_storage_manager.get_state()
+		return st and st.ironman and st.ironman.uuid
+	end)
+	if ok and u then return tostring(u) end
+	return nil
+end
+
+local function ensure_run()
+	local u = run_uuid()
+	if u and not I.runs[u] then
+		I.runs[u] = os.time()
+		dirty = true
+	end
+	return u
+end
+
+local function money_now()
+	local ok, m = pcall(function() return db.actor and db.actor:money() or 0 end)
+	return ok and m or 0
+end
+
+-- -------------------------------------------------------------- invictus
+local function burn_run(why)
+	if not hardcore() then return end
+	local u = ensure_run()
+	if not u or I.burned[u] then return end
+	I.burned[u] = 1
+	bump(S, "runs_burned", 1)
+	local first = I.runs[u] or os.time()
+	if os.time() - first <= EARLY_DEATH_SECS then S.early_death = 1 end
+	dbg("run burned: " .. tostring(why))
+	flush(true)
+end
+
+local function check_invictus()
+	if not hardcore() then return end
+	local u = ensure_run()
+	if not u or I.won[u] or I.burned[u] then return end
+	-- Same condition the game uses for its own invictus achievement
+	-- (G.A.M.M.A. Achievements Balance / game_achievements.script invictus_requirements).
+	local ok, r = pcall(function() return game_achievements.invictus_requirements() end)
+	if ok and r then
+		I.won[u] = 1
+		bump(S, "invictus_wins", 1)
+		if peer_count() > 0 then bump(S, "invictus_wins_coop", 1) else bump(S, "invictus_wins_solo", 1) end
+		flush(true)
+	end
+end
+
+-- ------------------------------------------------------------ kill hooks
+local function on_kill(victim, who, mutant)
+	if not (victim and who) then return end
+	if who:id() ~= (AC_ID or 0) then return end   -- only my own kills (avatar killers ignored)
+	if is_dummy(victim:id()) then return end
+	local fac = actor_fac()
+	if mutant then
+		bump(S, "mutant_kills", 1)
+		local sec = victim:section()
+		local ok, kind = pcall(function() return ini_sys:r_string_ex(sec, "kind") end)
+		if not ok or not kind or kind == "" then kind = sec end
+		I.species[kind] = (I.species[kind] or 0) + 1
+		local n = 0
+		for _, c in pairs(I.species) do if c >= 10 then n = n + 1 end end
+		setmax(S, "mutant_species_done", n)
+		if fac == "dolg" then bump(S, "dolg_mutant_kills", 1) end
+		return
+	end
+	local comm = comm_of(victim)
+	-- Monolith: any human killed while in Monolith. Freedom victims count while in Dolg,
+	-- Dolg victims count while in Freedom (the achievement groups' own enemies).
+	if fac == "monolith" then bump(S.faction_kills, "monolith", 1) end
+	if fac == "dolg" and comm == "freedom" then bump(S.faction_kills, "freedom", 1) end
+	if fac == "freedom" and comm == "dolg" then bump(S.faction_kills, "dolg", 1) end
+	if fac == "army" then
+		if comm == "army" then
+			I.army_clean = 0
+			dirty = true
+		elseif comm == "stalker" or comm == "bandit" then
+			I.army_clean = I.army_clean + 1
+			setmax(S, "army_clean_kills", I.army_clean)
+		end
+	end
+end
+
+local function on_npc_death(victim, who) on_kill(victim, who, false) end
+local function on_monster_death(victim, who) on_kill(victim, who, true) end
+
+-- ------------------------------------------------- friendly fire (UNVERIFIED)
+-- Best effort: a hit on a player avatar (dummy) whose draftsman is me. On every machine
+-- avatars of other players should exist as objects; whether npc_on_before_hit fires for
+-- them is untested. Attacker-side only (the victim machine cannot credit the attacker).
+local last_wound_ms = -100000
+local function on_npc_before_hit(obj, s_hit)
+	if not (obj and s_hit and s_hit.draftsman) then return end
+	if s_hit.draftsman:id() ~= (AC_ID or 0) then return end
+	if obj:id() == (AC_ID or 0) or not is_dummy(obj:id()) then return end
+	if s_hit.power and s_hit.power <= 0 then return end
+	local grenade = false
+	local okg, g = pcall(function()
+		if s_hit.weapon_id and s_hit.weapon_id ~= 0 then
+			local w = level.object_by_id(s_hit.weapon_id)
+			local sec = w and w:section() or ""
+			if string.find(sec, "^grenade_") or string.find(sec, "^explosive_") then return true end
+		end
+		return false
+	end)
+	if okg and g then grenade = true end
+	if grenade then setflag("friendly_grenade") end
+	local t = time_global()
+	if t - last_wound_ms >= WOUND_THROTTLE_MS then
+		last_wound_ms = t
+		bump(S, "friendly_wounds", 1)
+	end
+end
+
+-- ----------------------------------------------------------- death / revive
+local function on_actor_before_death()
+	-- Under xrRazom a real death is reported via on_wounded_exit(reason 2); use this
+	-- callback only when there is no coop session (solo / xrRazom absent).
+	if G("XrrSessionActive") then return end
+	burn_run("actor_on_before_death")
+end
+
+local function wounded_exit_hook(reason)
+	if reason == 2 then burn_run("wounded_exit 2") end
+end
+
+local function peer_recovered_hook(nick, rescuer, reason)
+	if reason == 2 then
+		burn_run("peer died: " .. tostring(nick))
+	elseif reason == 0 and rescuer and rescuer ~= "" and rescuer == my_nick() then
+		bump(S, "revives", 1)
+		local ok, hp = pcall(function() return db.actor.health end)
+		if ok and hp and hp < 0.1 then bump(S, "revives_low_hp", 1) end
+	end
+end
+
+-- ------------------------------------------------------------------ money
+local function register_given(nick, delta)
+	if delta <= 0 then return end
+	bump(S, "money_given", delta)
+	I.last_give = os.time()
+	dirty = true
+	if nick and nick ~= "" then
+		I.paid[nick] = 1
+		-- team_all_paid (local part): I paid every peer currently in the session.
+		local n = peer_count()
+		if n > 0 and G("XrrPlayers") then
+			local all = true
+			for i = 1, n do
+				local pn = G("XrrPlayers")():GetPeerNicknameAt(i)
+				if pn and pn ~= "" and not I.paid[pn] then all = false break end
+			end
+			if all then setflag("team_all_paid") end
+		end
+	end
+end
+
+-- ------------------------------------------------------------- loot / tasks
+local win_start, win_sum = nil, 0
+local function on_looted_money(delta)
+	if actor_fac() ~= "bandit" or delta <= 0 then return end
+	local now = game.time()                       -- in-game ms
+	if not win_start or now - win_start > 3600000 then
+		win_start, win_sum = now, 0
+	end
+	win_sum = win_sum + delta
+	setmax(S, "bandit_best_hour_ru", win_sum)
+end
+
+local function is_bounty(tsk)
+	local id = tostring(tsk:get_id())
+	if string.find(string.lower(id), "bounty") then return true end
+	local ok, hit = pcall(function()
+		local info = task_manager.get_task_manager().task_info[tsk:get_id()]
+		if type(info) ~= "table" then return false end
+		for _, v in pairs(info) do
+			if type(v) == "string" and string.find(string.lower(v), "bounty") then return true end
+		end
+		return false
+	end)
+	return ok and hit or false
+end
+
+local seen_tasks = {}
+local contract_watch_until, contract_watch_base = nil, 0
+local function on_task_state(tsk, state, money_before)
+	if not (tsk and task and state == task.completed) then return end
+	local id = tostring(tsk:get_id())
+	if seen_tasks[id] then return end
+	seen_tasks[id] = true
+	local fac = actor_fac()
+	if is_bounty(tsk) then
+		if fac == "killer" then
+			bump(S, "contracts_done", 1)
+			local d = money_now() - money_before
+			if d > 0 then bump(S, "contract_money", d) end
+			-- reward may be paid a moment later (dialog): watch money for a few seconds
+			contract_watch_until = time_global() + 5000
+			contract_watch_base = money_now()
+		end
+	else
+		if fac == "stalker" then bump(S, "stalker_tasks", 1) end
+	end
+end
+
+-- ----------------------------------------------------------- misc callbacks
+local last_emission_ms = -1000000
+local last_psi_ms = -1000000
+local function on_interaction(typ, obj, name)
+	if typ ~= "anomalies" then return end
+	local t = time_global()
+	if name == "emissions" then
+		if t - last_emission_ms < 120000 then return end
+		last_emission_ms = t
+		bump(S, "emissions_survived", 1)
+		if actor_fac() == "csky" then bump(S, "emissions_survived_csky", 1) end
+	elseif name == "psi_storms" then
+		if t - last_psi_ms < 120000 then return end
+		last_psi_ms = t
+		bump(S, "psi_storms_survived", 1)
+	end
+end
+
+local function on_item_take(obj)
+	if not obj then return end
+	local ok, art = pcall(IsArtefact, obj)
+	local sec0 = ok and art and obj:section() or ""
+	if ok and art and string.find(sec0, "^af_") then   -- GAMMA marks mutant hides as artefacts too
+		local sec = sec0
+		if not I.kinds[sec] then
+			I.kinds[sec] = 1
+			S.artifact_kinds = count_keys(I.kinds)
+			dirty = true
+		end
+	end
+end
+
+-- Herb / booze section patterns: UNVERIFIED guess, adjust after checking real sections.
+local HERB_PATTERNS = { "^vodka", "^joint", "herb", "booze", "^beer", "^wine", "^cognac" }
+local function on_item_use(obj)
+	if not obj or actor_fac() ~= "freedom" then return end
+	local sec = obj:section()
+	for _, p in ipairs(HERB_PATTERNS) do
+		if string.find(sec, p) then
+			bump(S, "freedom_herb_uses", 1)
+			return
+		end
+	end
+end
+
+local function level_check()
+	local lvl = level.name()
+	if not lvl or lvl == "" then return end
+	if not I.levels[lvl] then
+		I.levels[lvl] = 1
+		S.locations_visited = count_keys(I.levels)
+		dirty = true
+	end
+	if I.cur_level ~= lvl then
+		-- left a level: it counts as "no armor" if never wore armor there and stayed long enough
+		if I.cur_level and I.cur_noarmor == 1 and os.time() - (I.cur_since or os.time()) >= NO_ARMOR_MIN_SECS then
+			setflag("no_armor_location")
+		end
+		I.cur_level, I.cur_noarmor, I.cur_since = lvl, 1, os.time()
+		dirty = true
+	end
+	-- Chernobyl NPP maps (l12_stancia, l12_stancia_2): Monolith, never left Monolith this run.
+	if string.find(lvl, "^l12_stancia") and actor_fac() == "monolith" then
+		setflag("monolith_reached_chaes")
+		local u = run_uuid() or "-"
+		if not I.mon_left[u] then setflag("monolith_no_faction_change") end
+	end
+end
+
+local function on_first_update()
+	ensure_loaded()
+	ensure_run()
+	level_check()
+end
+
+-- ------------------------------------------------------------------- tick
+local overweight_ticks = 0
+local function tick(t)
+	-- coop time per friend (real seconds, only while peers are present)
+	local now = os.time()
+	local dt = last_tick_os and (now - last_tick_os) or 0
+	last_tick_os = now
+	if dt > 5 then dt = 5 elseif dt < 0 then dt = 0 end
+	local n = peer_count()
+	if G("XrrSessionActive") and n > 0 and G("XrrPlayers") and dt > 0 then
+		local best = 0
+		for i = 1, n do
+			local nick = G("XrrPlayers")():GetPeerNicknameAt(i)
+			if nick and nick ~= "" then
+				I.friend_secs[nick] = (I.friend_secs[nick] or 0) + dt
+			end
+		end
+		for _, s in pairs(I.friend_secs) do if s > best then best = s end end
+		setmax(S, "coop_hours_best_friend", best / 3600)
+		dirty = true
+	end
+
+	-- faction tracking (Monolith: did the player leave it during this run)
+	local fac = actor_fac()
+	local u = run_uuid() or "-"
+	local prev = I.last_fac[u]
+	if prev == "monolith" and fac ~= "monolith" and fac ~= "" then
+		I.mon_left[u] = 1
+		dirty = true
+	end
+	if fac ~= "" and prev ~= fac then
+		I.last_fac[u] = fac
+		dirty = true
+	end
+
+	-- armor worn on this level?
+	local oka, arm = pcall(function() return db.actor:item_in_slot(7) end)
+	if oka and arm and I.cur_noarmor == 1 then
+		I.cur_noarmor = 0
+		dirty = true
+	end
+
+	-- overweight and still walking: > 80 kg and moving for 3 consecutive ticks
+	local okw, heavy = pcall(function()
+		if db.actor:get_total_weight() <= 80 then return false end
+		if IsMoveState then
+			return IsMoveState("mcFwd") or IsMoveState("mcBack") or IsMoveState("mcLStrafe")
+				or IsMoveState("mcRStrafe") or false
+		end
+		return false
+	end)
+	if okw and heavy then
+		overweight_ticks = overweight_ticks + 1
+		if overweight_ticks >= 3 then setflag("overweight_walk") end
+	else
+		overweight_ticks = 0
+	end
+
+	-- contract reward watch
+	if contract_watch_until then
+		local m = money_now()
+		if m > contract_watch_base then
+			bump(S, "contract_money", m - contract_watch_base)
+			contract_watch_base = m
+		end
+		if t > contract_watch_until then contract_watch_until = nil end
+	end
+
+	tick_n = tick_n + 1
+	if tick_n % 5 == 0 then
+		check_invictus()
+		-- best streak of whole real days without giving money to friends
+		local days = math.floor((os.time() - I.last_give) / 86400)
+		if days > 0 then setmax(S, "no_transfer_days", days) end
+	end
+end
+
+local function on_update()
+	if not loaded then return end
+	local t = time_global()
+	if t >= next_tick then
+		next_tick = t + 1000
+		local ok, err = pcall(tick, t)
+		if not ok then dbg("tick: " .. tostring(err)) end
+	end
+	if dirty and t - last_flush >= FLUSH_MS then flush(false) end
+end
+
+local function on_save() ensure_loaded() flush(true) end
+
+-- ------------------------------------------------------ wrapping of others
+-- Each wrap is isolated: one missing module must not stop the others.
+local function try_wrap(name, fn)
+	local ok, err = pcall(fn)
+	if not ok then dbg("wrap " .. name .. ": " .. tostring(err)) end
+end
+
+local function install_wraps()
+	-- item_money.actor_on_loot_money: kept + called; we measure the money delta.
+	try_wrap("loot", function()
+		if not wrapped.loot and type(item_money) == "table" and type(item_money.actor_on_loot_money) == "function" then
+			wrapped.loot = true
+			local orig = item_money.actor_on_loot_money
+			item_money.actor_on_loot_money = function(...)
+				local m0 = money_now()
+				local r1, r2 = orig(...)
+				pcall(function()
+					if not loaded then return end
+					if actor_fac() == "bandit" then bump(S, "bodies_looted", 1) end
+					on_looted_money(money_now() - m0)
+				end)
+				return r1, r2
+			end
+		end
+	end)
+
+	-- task_manager.task_callback(tsk, state)
+	try_wrap("task", function()
+		if not wrapped.task and type(task_manager) == "table" and type(task_manager.task_callback) == "function" then
+			wrapped.task = true
+			local orig = task_manager.task_callback
+			task_manager.task_callback = function(tsk, state, ...)
+				local m0 = money_now()
+				local r1, r2 = orig(tsk, state, ...)
+				pcall(function() if loaded then on_task_state(tsk, state, m0) end end)
+				return r1, r2
+			end
+		end
+	end)
+
+	-- xrRazom: xrr_wounded.on_wounded_exit / on_peer_recovered (engine calls them by name)
+	try_wrap("wexit", function()
+		if not wrapped.wexit and type(xrr_wounded) == "table" and type(xrr_wounded.on_wounded_exit) == "function" then
+			wrapped.wexit = true
+			local orig = xrr_wounded.on_wounded_exit
+			xrr_wounded.on_wounded_exit = function(reason, ...)
+				pcall(function() if loaded then wounded_exit_hook(reason) end end)
+				return orig(reason, ...)
+			end
+		end
+	end)
+	try_wrap("precov", function()
+		if not wrapped.precov and type(xrr_wounded) == "table" and type(xrr_wounded.on_peer_recovered) == "function" then
+			wrapped.precov = true
+			local orig = xrr_wounded.on_peer_recovered
+			xrr_wounded.on_peer_recovered = function(nick, rescuer, reason, ...)
+				pcall(function() if loaded then peer_recovered_hook(nick, rescuer, reason) end end)
+				return orig(nick, rescuer, reason, ...)
+			end
+		end
+	end)
+
+	-- xrRazom money sending: the send dialog's confirm handler (sender side).
+	-- Delta of own money = what was really sent; target nick from the dialog state.
+	try_wrap("give", function()
+		if not wrapped.give and type(ui_inventory) == "table" and type(ui_inventory.UIInventory) == "table"
+			and type(ui_inventory.UIInventory.xrr_MoneyConfirm) == "function" then
+			wrapped.give = true
+			local orig = ui_inventory.UIInventory.xrr_MoneyConfirm
+			ui_inventory.UIInventory.xrr_MoneyConfirm = function(self, ...)
+				local m0, nick = money_now(), nil
+				pcall(function() nick = self._xrr_money_target and self._xrr_money_target.nick end)
+				local r1, r2 = orig(self, ...)
+				pcall(function() if loaded then register_given(nick, m0 - money_now()) end end)
+				return r1, r2
+			end
+		end
+	end)
+
+	-- A refused/refunded transfer is not "given".
+	try_wrap("refund", function()
+		if not wrapped.refund and type(_G.OnMoneyRefunded) == "function" then
+			wrapped.refund = true
+			local orig = _G.OnMoneyRefunded
+			_G.OnMoneyRefunded = function(amount, ...)
+				pcall(function()
+					if loaded and tonumber(amount) then
+						S.money_given = math.max(0, (S.money_given or 0) - tonumber(amount))
+						dirty = true
+					end
+				end)
+				return orig(amount, ...)
+			end
+		end
+	end)
+end
+
+local function install_wraps_safe()
+	local ok, err = pcall(install_wraps)
+	if not ok then dbg("install_wraps: " .. tostring(err)) end
+end
+
+-- ---------------------------------------------------------------- startup
+local function reg(name, fn)
+	local ok, err = pcall(RegisterScriptCallback, name, safe(name, fn))
+	if not ok then dbg("cannot register " .. name .. ": " .. tostring(err)) end
+end
+
+function on_game_start()
+	local ok, err = pcall(ensure_loaded)
+	if not ok then dbg("load: " .. tostring(err)) end
+	install_wraps_safe()
+	reg("actor_on_first_update", function() on_first_update() install_wraps_safe() end)
+	reg("actor_on_update", on_update)
+	reg("npc_on_death_callback", on_npc_death)
+	reg("monster_on_death_callback", on_monster_death)
+	reg("npc_on_before_hit", on_npc_before_hit)
+	reg("actor_on_before_death", on_actor_before_death)
+	reg("actor_on_interaction", on_interaction)
+	reg("actor_on_item_take", on_item_take)
+	reg("actor_on_item_use", on_item_use)
+	reg("save_state", on_save)
+	reg("actor_on_net_destroy", on_save)
+end
+
+-- Wrap early too: callbacks registered by function value (item_money) must see the wrapper.
+install_wraps_safe()

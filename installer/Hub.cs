@@ -49,7 +49,7 @@ namespace GammaCoop
     public partial class App
     {
         static readonly string[] HubItems = {
-            "Установить G.A.M.M.A. с нуля",
+            "Установить G.A.M.M.A. с нуля (бета)",
             "Загрузить сборку — обновить игру как у друга/хоста",
             "Сохранить сборку — сделать файл для друзей",
             "Починить кооп",
@@ -113,6 +113,7 @@ namespace GammaCoop
         void PumpHub()
         {
             PumpJob();
+            UpdatePump();
             if (hAuto && eng != null && eng.Load)
             {
                 if (eng.Phase == Phase.Failed) hAuto = false;
@@ -138,6 +139,10 @@ namespace GammaCoop
         void HubInit()
         {
             hubSel = 0;
+            StartRadminWatch();
+            StartTeamWatch();
+            StartUpdateCheck();
+            if (simulate) CleanOldSimDirs();
             if (!simulate && !Resumable() && ((fstate == FolderState.Ours && fprog != null && fprog.Finished) || fstate == FolderState.ExistingGamma)) hubSel = 1;
             CrashCheck();
             RefreshHubCache();
@@ -291,7 +296,7 @@ namespace GammaCoop
         {
             if (job != null)
             {
-                if (k.Key == ConsoleKey.Escape) { Log("Задача отменена"); HubHome(); }
+                if (k.Key == ConsoleKey.Escape && !movingNow) { Log("Задача отменена"); HubHome(); }   // a move is not stopped by a key: files are half way
                 return;
             }
             if (hEdit) { HubEditKey(k); return; }
@@ -310,6 +315,15 @@ namespace GammaCoop
                 case ConsoleKey.K: StartKeys(); break;
                 case ConsoleKey.V: StartGfx(); break;
                 case ConsoleKey.L: StartCrashes(); break;
+                case ConsoleKey.S: StartShots(); break;
+                case ConsoleKey.J: StartLogs(); break;
+                case ConsoleKey.D: OpenModdb(); break;
+                case ConsoleKey.W: RadminKey(); break;
+                case ConsoleKey.T: StartTeam(); break;
+                case ConsoleKey.A: StartAch(); break;
+                case ConsoleKey.U: UpdateKey(); break;
+                case ConsoleKey.M: StartAddMod(); break;
+                case ConsoleKey.N: StartSettings(); break;
                 case ConsoleKey.P: StartPlayProfile(); break;
                 case ConsoleKey.F5: LaunchGame(); break;
                 case ConsoleKey.R: if (pendRoot != null) ShowPending(pendRoot); break;
@@ -397,7 +411,18 @@ namespace GammaCoop
             string keys;
             if (job != null) { DrawJob(t); keys = "[Esc] Отмена"; }
             else if (pg != null) { DrawPage(pg); keys = pg.Keys; }
-            else { DrawMenu(); keys = "[1-5] Пункт [H] Чинить [G] База [K] Клавиши [V] Графика [L] Вылеты [P] Профиль [F5] Играть [Q] Выход"; }
+            else
+            {
+                DrawMenu();
+                keys = "[1-5] Пункт [H] Чинить [G] База [K] Клавиши [V] Графика [L] Вылеты [P] Профиль [F5] Играть [Q] Выход";
+                // the Radmin VPN status in the top border of the menu ([W] starts / downloads it); the media keys in the free row above it
+                string rdl = RadminLine();
+                RadminInfo rdi = RadminNow();
+                if (rdl != null) Markup(94 - rdl.Length - 2, 22, " " + rdl + " ", rdi.State == "on" ? COk : (rdi.State == "off" ? CWarn : CMuted));
+                string mk = "[S] Скриншоты [J] Логи [D] ModDB [W] Radmin [M] Мод [N] Настройки [T] Команда [A] Достижения";
+                if (pendRoot == null && rl == null) Markup((W - mk.Length) / 2, 21, mk, CMuted);
+                if (UpAvail()) Markup(20, 22, " Вышла " + upCheck.Latest + " — [U] обновить ", COk);
+            }
             if (hEdit) keys = "[Enter] Дальше   [Ctrl+V] Заменить путь   [Esc] Отмена";
             if (msg != null && now < msgUntil && !hEdit) PutC(34, msg, msgColor);
             else Markup((W - keys.Length) / 2, 34, keys, CMuted);
@@ -2494,8 +2519,9 @@ namespace GammaCoop
                 eng.Stop(); eng = null;
             }
             simRepairFile = false;
+            string mediaKeys = RunMediaSim() + "," + RunSettingsSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunUpdateSim();   // their frames are not counted in hubFrames
             screen = 3; pg = null; syncJobs = false;
-            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubPlay\":\"" + playOk + "\",\"hubLaunch\":\"" + launchOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"";
+            return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubPlay\":\"" + playOk + "\",\"hubLaunch\":\"" + launchOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"," + mediaKeys;
         }
     }
 }

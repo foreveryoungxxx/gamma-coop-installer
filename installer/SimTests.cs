@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Web.Script.Serialization;
 
 namespace GammaCoop
 {
@@ -818,6 +819,75 @@ namespace GammaCoop
             return "OK";
         }
 
+        // self-update from GitHub, offline: a fake repo zip (repo layout) and version.txt as local files
+        string TestSelfUpdate(string tmp)
+        {
+            string[][] cmp = new string[][] { new string[] { "Alpha 3", "Alpha 2", "1" }, new string[] { "Alpha 2", "Alpha 2", "0" }, new string[] { "Alpha 2", "Alpha 3", "0" }, new string[] { "Alpha 10", "Alpha 9", "1" },
+                new string[] { "Beta 1", "Alpha 9", "1" }, new string[] { "Alpha 9", "Beta 1", "0" }, new string[] { "Release 1", "Beta 5", "1" }, new string[] { "garbage", "Alpha 1", "0" }, new string[] { "Alpha 2", "?", "0" }, new string[] { "", "Alpha 1", "0" } };
+            foreach (string[] c in cmp) if (SelfUpdate.IsNewer(c[0], c[1]) != (c[2] == "1")) return TFail("сравнение версий: " + c[0] + " / " + c[1]);
+
+            string su = Path.Combine(tmp, "su"), fr = Path.Combine(su, "friend"), fapp = Path.Combine(fr, @"GAMMA Coop\app\installer");
+            foreach (string f in Directory.GetFiles(Path.Combine(appDir, "launcher"), "*.cs")) { WF(fapp, @"launcher\" + Path.GetFileName(f), File.ReadAllText(f)); }
+            WF(fapp, "Coop.cs", "// v1\r\n"); WF(fapp, "version.txt", "Alpha 8\r\n"); WF(fapp, "old_file.txt", "gone"); WF(fapp, "last_root.txt", "MYROOT"); WF(fapp, @"logs\y.log", "mine");
+            WF(Path.Combine(fr, @"GAMMA Coop\app"), "GAMMA Coop.bat", "@echo off\r\n");
+            string verFile = Path.Combine(su, "ver_remote.txt");
+            WF(su, "ver_remote.txt", "Alpha 9\r\n");
+            SelfUpdate.CheckResult ck = SelfUpdate.Check(fapp, verFile);
+            if (ck.Current != "Alpha 8" || ck.Latest != "Alpha 9" || !ck.Newer || ck.Error.Length > 0) return TFail("Check: " + ck.Current + "/" + ck.Latest + "/" + ck.Newer + "/" + ck.Error);
+            ck = SelfUpdate.Check(fapp, Path.Combine(su, "nope.txt"));
+            if (ck.Error.Length == 0 || ck.Newer) return TFail("Check без файла не дал ошибку");
+
+            // the fake repo zip
+            string repoZip = Path.Combine(su, "repo.zip");
+            using (ZipArchive z = ZipFile.Open(repoZip, ZipArchiveMode.Create))
+            {
+                Action<string, string> add = delegate (string n, string t) { using (StreamWriter w = new StreamWriter(z.CreateEntry(n).Open(), new UTF8Encoding(false))) w.Write(t); };
+                foreach (string f in Directory.GetFiles(Path.Combine(appDir, "launcher"), "*.cs")) add("gamma-coop-installer-main/installer/launcher/" + Path.GetFileName(f), File.ReadAllText(f));
+                add("gamma-coop-installer-main/installer/Coop.cs", "// v2\r\nline\r\n");
+                add("gamma-coop-installer-main/installer/version.txt", "Alpha 9\r\n");
+                add("gamma-coop-installer-main/installer/gamma_coop.ps1", "# ps\r\n");
+                add("gamma-coop-installer-main/GAMMA Coop.bat", "@echo off\r\n");
+                add("gamma-coop-installer-main/README.md", "not app");
+            }
+            string rootBadZip = Path.Combine(su, "bad.zip");
+            using (ZipArchive z = ZipFile.Open(rootBadZip, ZipArchiveMode.Create))
+            {
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("r/installer/version.txt").Open())) w.Write("Alpha 9");
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("r/installer/gamma_coop.ps1").Open())) w.Write("x");
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("r/installer/../../evil.txt").Open())) w.Write("x");
+            }
+            string noVerZip = Path.Combine(su, "nover.zip");
+            using (ZipArchive z = ZipFile.Open(noVerZip, ZipArchiveMode.Create))
+                using (StreamWriter w = new StreamWriter(z.CreateEntry("r/installer/gamma_coop.ps1").Open())) w.Write("x");
+
+            string hashBefore = Coop.AppHash(fapp);
+            Action<string, double> np = delegate (string a, double b) { };
+            SelfUpdate.ApplyResult bad = SelfUpdate.Apply(fapp, fr, np, null, rootBadZip, verFile, 1);
+            if (bad.Ok || Coop.AppHash(fapp) != hashBefore || File.Exists(Path.Combine(su, "evil.txt"))) return TFail("архив с .. принят");
+            bad = SelfUpdate.Apply(fapp, fr, np, null, noVerZip, verFile, 1);
+            if (bad.Ok || Coop.AppHash(fapp) != hashBefore) return TFail("архив без version.txt принят");
+            WF(su, "ver_other.txt", "Alpha 10\r\n");
+            bad = SelfUpdate.Apply(fapp, fr, np, null, repoZip, Path.Combine(su, "ver_other.txt"), 1);
+            if (bad.Ok || Coop.AppHash(fapp) != hashBefore) return TFail("версия архива не совпала с последней, но принят");
+
+            SelfUpdate.ApplyResult ar = SelfUpdate.Apply(fapp, fr, np, null, repoZip, verFile, 12345);
+            if (!ar.Ok) return TFail("Apply: " + ar.Message);
+            if (Coop.AppVersion(fapp) != "Alpha 9") return TFail("version.txt не обновился");
+            if (File.ReadAllText(Path.Combine(fapp, "Coop.cs")) != "// v2\r\nline\r\n" || File.Exists(Path.Combine(fapp, "old_file.txt"))) return TFail("файлы не заменились / убранный остался");
+            if (File.Exists(Path.Combine(fapp, "README.md")) || File.Exists(Path.Combine(Path.GetDirectoryName(fapp), "README.md"))) return TFail("лишний файл репозитория попал в app");
+            if (File.ReadAllText(Path.Combine(fapp, "last_root.txt")) != "MYROOT" || !File.Exists(Path.Combine(fapp, @"logs\y.log"))) return TFail("личные файлы затёрты");
+            string exe = Path.Combine(fr, "GAMMA Coop.exe");
+            if (!File.Exists(exe) || new FileInfo(exe).Length < 10000 || IndexOf(File.ReadAllBytes(exe), Encoding.Unicode.GetBytes("Alpha 9")) < 0) return TFail("exe не пересобран с версией Alpha 9");
+            if (Directory.GetDirectories(Path.Combine(fr, "GAMMA Coop"), "app_*").Length != 0 || File.Exists(Path.Combine(fr, @"GAMMA Coop\incoming\selfupdate.zip.part"))) return TFail("остался временный мусор");
+            if (!File.Exists(ar.RestartBat)) return TFail("нет RestartBat");
+            string bt = File.ReadAllText(ar.RestartBat);
+            File.Delete(ar.RestartBat);
+            if (!bt.Contains("12345") || !bt.Contains(Path.Combine(Path.GetDirectoryName(fapp), "GAMMA Coop.bat"))) return TFail("RestartBat без pid / пути");
+            SelfUpdate.ApplyResult again = SelfUpdate.Apply(fapp, fr, np, null, repoZip, verFile, 1);
+            if (again.Ok || again.RestartBat.Length > 0) return TFail("повторное применение что-то сделало");
+            if (SelfUpdate.Check(fapp, verFile).Newer) return TFail("после обновления всё ещё Newer");
+            return "OK";
+        }
         static int IndexOf(byte[] h, byte[] n)
         {
             for (int i = 0; i + n.Length <= h.Length; i++)
@@ -844,7 +914,7 @@ namespace GammaCoop
             string tmp = Path.Combine(Path.GetTempPath(), "gc_selftest_" + Guid.NewGuid().ToString("N"));
             string integ, repair;
             string[] guard;
-            string gitBase, keys, gfx, crash, prof, sync, appUpd, fileApply, fastBuild;
+            string gitBase, keys, gfx, crash, prof, sync, appUpd, fileApply, fastBuild, selfUpd, mvRen, mvCopy, mvRes, mvChk, nick, lSet, teamCl;
             try
             {
                 Directory.CreateDirectory(tmp);
@@ -860,10 +930,19 @@ namespace GammaCoop
                 try { appUpd = TestAppUpdate(tmp); } catch (Exception e) { appUpd = TFail("исключение " + e); }
                 try { fileApply = TestFileApply(tmp); } catch (Exception e) { fileApply = TFail("исключение " + e); }
                 try { fastBuild = TestFastBuild(tmp); } catch (Exception e) { fastBuild = TFail("исключение " + e); }
+                try { selfUpd = TestSelfUpdate(tmp); } catch (Exception e) { selfUpd = TFail("исключение " + e); }
+                try { mvRen = TestMoveRename(tmp); } catch (Exception e) { mvRen = TFail("исключение " + e); }
+                try { mvCopy = TestMoveCopy(tmp); } catch (Exception e) { mvCopy = TFail("исключение " + e); }
+                try { mvRes = TestMoveResume(tmp); } catch (Exception e) { mvRes = TFail("исключение " + e); }
+                try { mvChk = TestMoveCheck(tmp); } catch (Exception e) { mvChk = TFail("исключение " + e); }
+                try { nick = TestNick(tmp); } catch (Exception e) { nick = TFail("исключение " + e); }
+                try { lSet = TestLauncherSettings(tmp); } catch (Exception e) { lSet = TFail("исключение " + e); }
+                try { teamCl = TestTeamClient(tmp); } catch (Exception e) { teamCl = TFail("исключение " + e); }
             }
             finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
             return "\"selfTests\":{\"integrity\":\"" + Esc(integ) + "\",\"repairZip\":\"" + Esc(repair) + "\",\"updatePlan\":\"" + Esc(guard[0]) + "\",\"updateRestore\":\"" + Esc(guard[1])
-                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\",\"appUpdate\":\"" + Esc(appUpd) + "\",\"fileApply\":\"" + Esc(fileApply) + "\",\"fastBuild\":\"" + Esc(fastBuild) + "\"}";
+                + "\",\"journalOffer\":\"" + Esc(guard[2]) + "\",\"updateCommit\":\"" + Esc(guard[3]) + "\",\"spaceRefusal\":\"" + Esc(guard[4]) + "\",\"gitBase\":\"" + Esc(gitBase) + "\",\"keys\":\"" + Esc(keys) + "\",\"graphics\":\"" + Esc(gfx) + "\",\"crashlogs\":\"" + Esc(crash) + "\",\"profileRename\":\"" + Esc(prof) + "\",\"syncCheck\":\"" + Esc(sync) + "\",\"appUpdate\":\"" + Esc(appUpd) + "\",\"fileApply\":\"" + Esc(fileApply) + "\",\"fastBuild\":\"" + Esc(fastBuild) + "\",\"selfUpdate\":\"" + Esc(selfUpd) + "\",\"moveRename\":\"" + Esc(mvRen) + "\",\"moveCopy\":\"" + Esc(mvCopy)
+                + "\",\"moveResume\":\"" + Esc(mvRes) + "\",\"moveCheck\":\"" + Esc(mvChk) + "\",\"nick\":\"" + Esc(nick) + "\",\"launcherSettings\":\"" + Esc(lSet) + "\",\"teamClient\":\"" + Esc(teamCl) + "\"," + RunAddModTests() + "}";
         }
 
         // a game folder + a build zip made from it (manifest.json + files.manifest) and installed.json with the same buildId
@@ -1221,6 +1300,270 @@ namespace GammaCoop
             if (File.ReadAllText(Coop.PlayProfileFile(d)).Trim() != "My Coop 1") return TFail("play_profile.txt не обновлён");
             err = Coop.RenameProfile(d, "Other", "OTHER", nolog);
             if (err != null || !Directory.Exists(Path.Combine(g, @"profiles\OTHER")) || Coop.ActiveProfile(g) != "My Coop 1") return TFail("смена регистра: " + err);
+            return "OK";
+        }
+
+        // ------------------------------------------------------------ the move (Mover.cs) and the nickname (Settings.cs)
+        static string MoveIni(string r, string decoy)
+        {
+            string dbl = r.Replace("\\", "\\\\"), fwd = r.Replace('\\', '/');
+            return "[General]\r\ngamePath=@ByteArray(" + dbl + "\\\\ANOMALY)\r\ncustomExecutables\\1\\binary=" + fwd + "/ANOMALY/bin/AnomalyDX11.exe\r\ncustomExecutables\\1\\workingDirectory=" + fwd + "/ANOMALY/bin\r\n"
+                + "customExecutables\\10\\arguments=\\\"" + dbl + "\\\\ANOMALY\\\"\r\nplain=" + r + "\\ANOMALY\r\ndecoy=" + decoy + "2\\ANOMALY\r\ndecoy2=" + decoy.Replace("\\", "\\\\") + "2\\\\ANOMALY\r\nselected_profile=@ByteArray(G.A.M.M.A)\r\n";
+        }
+
+        static byte[] FastCopyIni(string r)
+        {
+            List<byte> b = new List<byte>(new byte[] { 0x3B, 0x20, 0xC8, 0xE3, 0xF0, 0xE0, 0x0D, 0x0A });   // "; " + non-UTF-8 bytes (the file is in the system code page)
+            b.AddRange(Encoding.ASCII.GetBytes("Dir=" + r + "\\ANOMALY\r\n"));
+            return b.ToArray();
+        }
+
+        // a game folder for the move tests: the root in every spelling, a look-alike folder name, the coop folder, an old-code-page file, a hidden folder, one path longer than 260
+        static void MakeMoveTree(string d, out string deepFile)
+        {
+            MakeTree(d);
+            WF(d, @"GAMMA\ModOrganizer.ini", MoveIni(d, d));
+            string fc = Path.Combine(d, @"GAMMA\.Grok's Modpack Installer\resources\Data\FCConfig\FastCopy2.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(fc));
+            File.WriteAllBytes(fc, FastCopyIni(d));
+            WF(d, @"GAMMA Coop\launcher.json", "{\"host\":\"192.168.1.5:7777\",\"nick\":\"Old\",\"skipped\":[\"a\",\"b\"],\"n\":5}");
+            WF(d, @"GAMMA Coop\installed.json", "{\"root\":\"" + d.Replace("\\", "\\\\") + "\",\"buildId\":\"x1\"}");
+            WF(d, @"GAMMA Coop\crash_logs\20261101-000000\a.txt", "root was " + d + "\\ANOMALY\r\n");
+            WF(d, @"GAMMA Coop\app\installer\last_root.txt", d);
+            WF(d, @"GAMMA Coop.exe", "exe");
+            Directory.CreateDirectory(Path.Combine(d, ".stfolder"));
+            File.SetAttributes(Path.Combine(d, ".stfolder"), FileAttributes.Hidden);
+            string deep = Path.Combine(d, @"GAMMA\mods\ModA\gamedata");
+            for (int i = 0; i < 6; i++) deep = Path.Combine(deep, new string((char)('a' + i), 45));
+            deepFile = Path.Combine(deep, "deep.txt");
+            try { Directory.CreateDirectory(deep); File.WriteAllText(deepFile, "deep"); if (deepFile.Length <= 300) deepFile = null; }
+            catch (Exception) { deepFile = null; }
+        }
+
+        // the statics of Mover that the tests replace: put back afterwards
+        string MoveTestWrap(Func<string> body)
+        {
+            string jp = Mover.JournalPath; Func<List<string>> dk = Mover.Desktops; Func<string, List<string>> rn = Mover.Running; Func<bool> lp = Mover.LongPaths;
+            Func<string, long> fs = Mover.FreeSpace; bool fc = Mover.ForceCopy; int rt = Mover.RetryDelayMs;
+            try { return body(); }
+            catch (Exception e) { return TFail("исключение " + e); }
+            finally
+            {
+                Mover.JournalPath = jp; Mover.Desktops = dk; Mover.Running = rn; Mover.LongPaths = lp; Mover.FreeSpace = fs; Mover.ForceCopy = fc; Mover.RetryDelayMs = rt;
+            }
+        }
+
+        // mode rename | copy; resume: the journal says "copying" and half of the files are in the new folder already
+        string MoveScenario(string tmp, string name, string mode, bool resume)
+        {
+            string b = Path.Combine(tmp, name);
+            string from = Path.Combine(b, "old game"), to = Path.Combine(b, "new game"), desk = Path.Combine(b, "desk"), appd = Path.Combine(b, "app");
+            string deep;
+            MakeMoveTree(from, out deep);
+            Directory.CreateDirectory(desk); Directory.CreateDirectory(appd);
+            File.WriteAllText(Path.Combine(appd, "last_root.txt"), from);
+            Coop.MakeShortcut(Path.Combine(desk, "GAMMA Coop.lnk"), Path.Combine(from, "GAMMA Coop.exe"), from);
+            Coop.MakeShortcut(Path.Combine(desk, "Notepad.lnk"), @"C:\Windows\notepad.exe", @"C:\Windows");
+            Mover.JournalPath = Path.Combine(b, "move.json");
+            Mover.Desktops = delegate () { return new List<string>(new string[] { desk }); };
+            Mover.RetryDelayMs = 50;
+            Mover.ForceCopy = mode == "copy";
+            Dictionary<string, string> sA = TreeSig(Path.Combine(from, "ANOMALY")), sB = TreeSig(Path.Combine(from, @"GAMMA\mods\ModB")), sP = TreeSig(Path.Combine(from, @"GAMMA\profiles"));
+            string launcherBefore = File.ReadAllText(Path.Combine(from, @"GAMMA Coop\launcher.json"));
+            MoveJournal j = new MoveJournal();
+            j.From = from; j.To = to; j.Mode = mode; j.State = resume ? "copying" : "planned"; j.Pid = 1;
+            if (resume)
+            {
+                string src = Path.Combine(from, "ANOMALY");
+                foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+                {
+                    string t = Path.Combine(to, @"ANOMALY\" + f.Substring(src.Length + 1));
+                    Directory.CreateDirectory(Path.GetDirectoryName(t));
+                    File.Copy(f, t, true);
+                }
+                string big = Path.Combine(to, @"GAMMA\mods\ModB\gamedata\textures\big.dds");
+                Directory.CreateDirectory(Path.GetDirectoryName(big));
+                File.WriteAllBytes(big, new byte[1000]);   // a half-copied file
+            }
+            Mover.Save(j);
+            double lastPct = 0; int calls = 0;
+            MoveReport r = Mover.Run(j, appd, delegate (double f, string l) { calls++; lastPct = f; }, delegate () { return false; });
+            if (r.Error.Length > 0) return TFail("ошибка: " + r.Error);
+            if (Directory.Exists(from)) return TFail("старая папка осталась");
+            if (!Directory.Exists(to)) return TFail("новой папки нет");
+            if (mode == "copy" && !r.OldDeleted) return TFail("OldDeleted = false");
+            if (calls == 0 || lastPct < 0.99) return TFail("прогресс не дошёл до конца: " + lastPct);
+            string e1 = SameSig(sA, TreeSig(Path.Combine(to, "ANOMALY"))) ?? SameSig(sB, TreeSig(Path.Combine(to, @"GAMMA\mods\ModB"))) ?? SameSig(sP, TreeSig(Path.Combine(to, @"GAMMA\profiles")));
+            if (e1 != null) return TFail("файлы переехали не так: " + e1);
+            if (deep != null)
+            {
+                string dn = to + deep.Substring(from.Length);
+                if (!File.Exists(dn) || File.ReadAllText(dn) != "deep") return TFail("файл с длинным путём не переехал");
+            }
+            if (!Directory.Exists(Path.Combine(to, ".stfolder"))) return TFail("скрытая папка не переехала");
+            if (File.ReadAllText(Path.Combine(to, @"GAMMA\ModOrganizer.ini")) != MoveIni(to, from)) return TFail("ModOrganizer.ini: " + File.ReadAllText(Path.Combine(to, @"GAMMA\ModOrganizer.ini")));
+            string bk = null;
+            foreach (string f in Directory.GetFiles(Path.Combine(to, @"GAMMA Coop\backup"), "ModOrganizer.ini", SearchOption.AllDirectories)) bk = f;
+            if (bk == null || File.ReadAllText(bk) != MoveIni(from, from)) return TFail("резерв ModOrganizer.ini");
+            byte[] fcb = File.ReadAllBytes(Path.Combine(to, @"GAMMA\.Grok's Modpack Installer\resources\Data\FCConfig\FastCopy2.ini"));
+            byte[] fcw = FastCopyIni(to);
+            if (!SameArr(fcb, fcw)) return TFail("FastCopy2.ini (старая кодировка) переписан не байт в байт");
+            if (File.ReadAllText(Path.Combine(to, @"GAMMA Coop\launcher.json")) != launcherBefore) return TFail("launcher.json изменился");
+            string inst = File.ReadAllText(Path.Combine(to, @"GAMMA Coop\installed.json"));
+            if (!inst.Contains(to.Replace("\\", "\\\\")) || inst.ToLowerInvariant().Contains(from.Replace("\\", "\\\\").ToLowerInvariant())) return TFail("installed.json: " + inst);
+            if (!File.ReadAllText(Path.Combine(to, @"GAMMA Coop\crash_logs\20261101-000000\a.txt")).Contains(from)) return TFail("старый отчёт о вылете тронут");
+            if (File.ReadAllText(Path.Combine(to, @"GAMMA Coop\app\installer\last_root.txt")) != to || File.ReadAllText(Path.Combine(appd, "last_root.txt")) != to) return TFail("last_root.txt");
+            string tg, wk, ar, ic;
+            Mover.ReadLink(Path.Combine(desk, "GAMMA Coop.lnk"), out tg, out wk, out ar, out ic);
+            if (!string.Equals(tg, Path.Combine(to, "GAMMA Coop.exe"), StringComparison.OrdinalIgnoreCase) || !string.Equals(wk, to, StringComparison.OrdinalIgnoreCase)) return TFail("ярлык: " + tg + " | " + wk);
+            Mover.ReadLink(Path.Combine(desk, "Notepad.lnk"), out tg, out wk, out ar, out ic);
+            if (!tg.EndsWith("notepad.exe", StringComparison.OrdinalIgnoreCase)) return TFail("чужой ярлык тронут: " + tg);
+            if (r.FixedLinks.Count != 1 || !r.FixedFiles.Contains("ModOrganizer.ini") || !r.FixedFiles.Contains("FastCopy2.ini") || !r.FixedFiles.Contains("installed.json")) return TFail("отчёт: " + string.Join(",", r.FixedFiles.ToArray()) + " / " + r.FixedLinks.Count);
+            MoveJournal jd = Mover.Load();
+            if (jd == null || jd.State != "done" || jd.DoneAt.Length == 0) return TFail("журнал: " + (jd == null ? "нет" : jd.State));
+            // again, as after a crash in the middle of the fixing: nothing is rewritten twice, the 2-look-alike stays
+            j.State = "fixing";
+            MoveReport r2 = Mover.Run(j, appd, delegate (double f, string l) { }, delegate () { return false; });
+            if (r2.Error.Length > 0 || r2.FixedFiles.Count != 0 || r2.FixedLinks.Count != 0) return TFail("повторное правление: " + r2.Error + " " + r2.FixedFiles.Count + " " + r2.FixedLinks.Count);
+            if (File.ReadAllText(Path.Combine(to, @"GAMMA\ModOrganizer.ini")) != MoveIni(to, from)) return TFail("повторное правление изменило ModOrganizer.ini");
+            return "OK" + (deep == null ? " (длинный путь не создался, не проверен)" : "");
+        }
+
+        string TestMoveRename(string tmp) { return MoveTestWrap(delegate () { return MoveScenario(tmp, "mv_rename", "rename", false); }); }
+        string TestMoveCopy(string tmp) { return MoveTestWrap(delegate () { return MoveScenario(tmp, "mv_copy", "copy", false); }); }
+        string TestMoveResume(string tmp) { return MoveTestWrap(delegate () { return MoveScenario(tmp, "mv_resume", "copy", true); }); }
+
+        static bool HasLine(MovePlan p, string tone, string sub)
+        {
+            foreach (MoveLine l in p.Lines) if (l.Tone == tone && l.Text.Contains(sub)) return true;
+            return false;
+        }
+
+        static string PlanText(MovePlan p)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (MoveLine l in p.Lines) sb.Append(l.Tone).Append(':').Append(l.Text).Append(" | ");
+            return sb.ToString();
+        }
+
+        string TestMoveCheck(string tmp)
+        {
+            return MoveTestWrap(delegate ()
+            {
+                string b = Path.Combine(tmp, "mv_check");
+                string from = Path.Combine(b, "old"), to = Path.Combine(b, "new");
+                MakeTree(from);
+                Func<string, List<string>> realRunning = Mover.Running;
+                Mover.Running = delegate (string r) { return new List<string>(); };
+                Mover.Desktops = delegate () { return new List<string>(); };
+                Mover.LongPaths = delegate () { return true; };
+                Func<bool> never = delegate () { return false; };
+                Func<string, string, string> fine = delegate (string t, string a) { return null; };
+                MovePlan p = Mover.Check(from, to, null, fine, never, null);
+                if (!p.CanGo || p.Mode != "rename" || !p.SameDrive || !HasLine(p, "ok", "мгновенный") || p.Files < 10) return TFail("хороший переезд: " + PlanText(p));
+                p = Mover.Check(from, Path.Combine(from, @"GAMMA\inside"), null, fine, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "внутри текущей")) return TFail("внутри старой: " + PlanText(p));
+                p = Mover.Check(Path.Combine(from, "GAMMA"), from, null, fine, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "внутри новой")) return TFail("старая внутри новой: " + PlanText(p));
+                p = Mover.Check(from, from + "\\", null, fine, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "та же")) return TFail("та же папка: " + PlanText(p));
+                Directory.CreateDirectory(to); File.WriteAllText(Path.Combine(to, "x.txt"), "x");
+                p = Mover.Check(from, to, null, fine, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "лежат файлы")) return TFail("непустая цель: " + PlanText(p));
+                File.Delete(Path.Combine(to, "x.txt"));
+                p = Mover.Check(from, to, null, fine, never, null);
+                if (!p.CanGo) return TFail("пустая цель: " + PlanText(p));
+                p = Mover.Check(from, to, null, delegate (string t, string a) { return "Только латиница, цифры, _ и -"; }, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "Только латиница")) return TFail("плохой путь: " + PlanText(p));
+                p = Mover.Check(Path.Combine(b, "nothing"), to, null, fine, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "не найдена")) return TFail("нет исходной: " + PlanText(p));
+                if (!Mover.Check(from, to, null, Safety.PathProblem, never, null).Lines.Exists(delegate (MoveLine l) { return l.Tone == "bad"; })) return TFail("настоящее правило путей пропустило папку в %TEMP%");
+
+                // other drive (forced): the space, the time estimate, the Syncthing warning
+                Directory.CreateDirectory(Path.Combine(from, ".stfolder"));
+                Mover.ForceCopy = true;
+                Mover.FreeSpace = delegate (string s) { return 1000000; };
+                p = Mover.Check(from, to, null, fine, never, null);
+                if (p.CanGo || p.Mode != "copy" || !HasLine(p, "bad", "свободно 0,0 ГБ, а нужно 2,0") || !HasLine(p, "warn", "Другой диск") || !HasLine(p, "warn", "Syncthing")) return TFail("мало места: " + PlanText(p));
+                Mover.FreeSpace = delegate (string s) { return 500L * 1073741824; };
+                p = Mover.Check(from, to, null, fine, never, null);
+                if (!p.CanGo) return TFail("места хватает: " + PlanText(p));
+                Mover.ForceCopy = false;
+
+                // paths longer than 259 on the new place
+                string b2 = Path.Combine(tmp, "mv_check2");
+                string f2 = Path.Combine(b2, "old");
+                string rel = @"GAMMA\" + new string('a', 45) + @"\" + new string('b', 45) + @"\" + new string('c', 45);
+                WF(f2, rel + @"\f.txt", "x");
+                string longTo = Path.Combine(b2, new string('n', 130));
+                Mover.LongPaths = delegate () { return false; };
+                p = Mover.Check(f2, longTo, null, fine, never, null);
+                if (p.CanGo || !HasLine(p, "bad", "слишком длинный путь")) return TFail("длинный путь: " + PlanText(p));
+                Mover.LongPaths = delegate () { return true; };
+                p = Mover.Check(f2, longTo, null, fine, never, null);
+                if (!p.CanGo || HasLine(p, "bad", "длинный")) return TFail("длинные пути включены: " + PlanText(p));
+
+                // a program that runs from the folder (a real process of ours: a copy of ping.exe)
+                string ping = Path.Combine(Environment.SystemDirectory, "ping.exe");
+                if (File.Exists(ping))
+                {
+                    Mover.Running = realRunning;
+                    string probe = Path.Combine(from, @"GAMMA\gc_probe.exe");
+                    File.Copy(ping, probe, true);
+                    System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(probe, "-n 30 127.0.0.1");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                    using (System.Diagnostics.Process pr = System.Diagnostics.Process.Start(psi))
+                    {
+                        try
+                        {
+                            bool seen = false;
+                            for (int i = 0; i < 20 && !seen; i++)
+                            {
+                                System.Threading.Thread.Sleep(150);
+                                p = Mover.Check(from, to, null, fine, never, null);
+                                seen = HasLine(p, "bad", "gc_probe.exe");
+                            }
+                            if (!seen || p.CanGo) return TFail("работающая программа не замечена: " + PlanText(p));
+                        }
+                        finally { try { pr.Kill(); pr.WaitForExit(3000); } catch (Exception) { } }
+                    }
+                }
+                return "OK";
+            });
+        }
+
+        string TestNick(string tmp)
+        {
+            string d = Path.Combine(tmp, "nick");
+            Directory.CreateDirectory(d);
+            string c;
+            if (NickProblem("", out c) == null || NickProblem("   ", out c) == null) return TFail("пустой ник принят");
+            if (NickProblem(new string('x', 33), out c) == null) return TFail("33 символа приняты");
+            if (NickProblem("a\tb", out c) == null || NickProblem("a\u0001b", out c) == null) return TFail("управляющие символы приняты");
+            if (NickProblem("  Сталкер  ", out c) != null || c != "Сталкер") return TFail("обрезка пробелов");
+            if (NickProblem(new string('я', 32), out c) != null) return TFail("32 символа не приняты");
+            if (ReadNick(d) != DefaultNick()) return TFail("нет файла: ник не стандартный");
+            string f = NickFile(d);
+            if (WriteNick(d, "Сталкер") != null) return TFail("не записал в пустую папку");
+            if (ReadNick(d) != "Сталкер") return TFail("не прочитал то, что записал");
+            File.WriteAllText(f, "{\"host\":\"10.1.1.1:7777\",\"skipped\":[\"a\",\"b\"],\"obj\":{\"k\":1},\"n\":5,\"nick\":\"Old\"}", new UTF8Encoding(false));
+            if (ReadNick(d) != "Old") return TFail("старый ник не прочитан");
+            if (WriteNick(d, "Новый ник") != null) return TFail("не записал ник");
+            string txt = File.ReadAllText(f, Encoding.UTF8);
+            Dictionary<string, object> o = new JavaScriptSerializer().DeserializeObject(txt) as Dictionary<string, object>;
+            if (o == null || (string)o["nick"] != "Новый ник" || (string)o["host"] != "10.1.1.1:7777" || ((System.Collections.IList)o["skipped"]).Count != 2 || !(o["obj"] is Dictionary<string, object>) || Convert.ToInt32(o["n"]) != 5) return TFail("другие ключи пострадали: " + txt);
+            byte[] bytes = File.ReadAllBytes(f);
+            if (bytes.Length > 2 && bytes[0] == 0xEF && bytes[1] == 0xBB) return TFail("запись с BOM");
+            if (File.Exists(f + ".tmp")) return TFail("остался .tmp");
+            foreach (string bad in new string[] { "{ not json", "[1,2,3]", "\"text\"" })
+            {
+                File.WriteAllText(f, bad, new UTF8Encoding(false));
+                string err = WriteNick(d, "X");
+                if (err == null || File.ReadAllText(f) != bad) return TFail("файл «" + bad + "» перезаписан");
+                if (ReadNick(d) != DefaultNick()) return TFail("плохой файл: ник не стандартный");
+            }
+            File.WriteAllText(f, "  \r\n", new UTF8Encoding(false));
+            if (WriteNick(d, "Пустой") != null || ReadNick(d) != "Пустой") return TFail("пустой файл");
             return "OK";
         }
     }

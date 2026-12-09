@@ -18,7 +18,7 @@ namespace GammaCoop
         string[] hubSync;                          // {tone, text} of the pre-launch sync check, null = unknown
         string hubBuildId = "", hubBuildWhen = "", hubBuildSource = "";
         string hubPlayProfile = "", hubPlayWhy = "", hubRootShown;
-        bool hubPlayCan;
+        bool hubPlayCan, hubNoGame;                // hubNoGame: no game folder known (or no GAMMA\ModOrganizer.exe in it): the window puts the install card first
         static readonly string[] DemoSync = { "warn", "Игра отличается от сборки хоста (3 модов) — смотри [5]" };
 
         void RefreshHubCache()
@@ -27,6 +27,7 @@ namespace GammaCoop
             {
                 string r = KnownRoot();
                 hubRootShown = r ?? (simulate ? SimRoot : null);
+                hubNoGame = !simulate && (r == null || !File.Exists(Path.Combine(r, @"GAMMA\ModOrganizer.exe")));
                 hubBuildId = ""; hubBuildWhen = ""; hubBuildSource = "";
                 if (simulate)
                 {
@@ -96,7 +97,11 @@ namespace GammaCoop
                 if (primaryKey == null) foreach (string[] k in ks) if (k[0] != "Esc") { primaryKey = k[0]; break; }
             }
             List<object> r = new List<object>();
-            foreach (string[] k in ks) r.Add(KeyBtn(k[0], k[1], k[0] == primaryKey, k[0] == "Del"));
+            foreach (string[] k in ks)
+            {
+                bool danger = k[0] == "Del" || k[1].StartsWith("Распустить") || k[1].StartsWith("Удалить");
+                r.Add(KeyBtn(k[0], k[1], k[0] == primaryKey && !danger, danger));   // a destructive button is red, never the green main one
+            }
             return r;
         }
 
@@ -104,9 +109,13 @@ namespace GammaCoop
             { "buildList", "Что загрузить" }, { "rootList", "Нашёл несколько" }, { "askRoot", "Нужен путь" }, { "diff", "Сборка ещё не применена — проверь список" },
             { "same", "Изменений нет" }, { "fullSync", "Долго и тяжело — подтверди" }, { "closeGame", "Игра и Mod Organizer мешают" },
             { "profilePick", "Профиль MO2, моды которого получат друзья" }, { "saved", "Можно отправлять друзьям" }, { "repairConfirm", "Моды кооп из последней сборки" },
-            { "repairOffer", "Хост прислал файл с модами" }, { "pending", "Прошлый запуск оборвался" }, { "crashes", "Логи сохраняются сами" },
+            { "repairOffer", "Хост прислал файл с модами" }, { "pending", "Прошлый запуск оборвался" }, { "crashes", "Логи сохраняются сами" }, { "shots", "Скриншоты игры (клавиша F12)" }, { "logs", "Журналы установщика, лаунчера и игры" },
+            { "settings", "Папки игры, ник для команды, переезд" }, { "moveCheck", "Проверь, что я сделаю, — ничего ещё не тронуто" }, { "moveDone", "Игра на новом месте" }, { "movePending", "Прошлый переезд не закончился" },
             { "keys", "Управление игры и MCM" }, { "gfx", "Пока не нажмёшь «Сохранить», в файлы игры ничего не пишется" }, { "playProfile", "С каким профилем Mod Organizer открывается игра" },
+            { "addModPick", "Архив мода: из «Загрузок» или свой файл" }, { "addModChoose", "В архиве несколько вариантов" }, { "addModConfirm", "Проверь, что поставлю" }, { "addModExists", "Такой мод уже стоит" },
+            { "addModFomod", "Мод ставится через Mod Organizer" }, { "addModDone", "Мод лежит первым в списке профиля" },
             { "repairHelper", "Для хоста: файл починки по отчёту друга" }, { "repairBuildConfirm", "Проверь список модов" }, { "repairDone", "Можно отправлять другу" },
+            { "team", "Друзья, их моды и конфликты" }, { "achievements", "Прогресс, как в Steam" }, { "confirm", "Подтверди" }, { "selfUpdate", "Новая версия установщика и лаунчера" }, { "rendererPick", "Каким запуском открывать игру" },
             { "basePlan", "Для хоста: база G.A.M.M.A. одним файлом" }, { "baseDone", "Можно отправлять другу" }, { "info", "Готово" }, { "error", "Ничего не поменялось" } };
 
         const string InstallPathHint = @"Введи полный путь к папке, например D:\GAMES\STALKER_GAMMA (без пробелов и русских букв)";
@@ -126,7 +135,8 @@ namespace GammaCoop
             Dictionary<string, object> s = new Dictionary<string, object>();
             s["app"] = Dict("version", Coop.CurrentVersion, "gamma", Coop.GammaVer, "xr", Coop.XrrazomVer, "sim", simulate, "official", Official.Where,
                 "root", hubRootShown, "build", hubBuildId.Length > 0 ? Dict("id", hubBuildId) : null,
-                "play", Dict("profile", hubPlayProfile, "can", hubPlayCan, "why", hubPlayWhy));
+                "play", Dict("profile", hubPlayProfile, "can", hubPlayCan, "why", hubPlayWhy), "radmin", RadminSnap(), "update", UpdateSnap());
+            s["team"] = TeamSnap();
             s["screen"] = scr;
             s["locked"] = job != null || scr != "hub";
             bool editOpen = (screen == 3 && hEdit) || (screen == 0 && editing);
@@ -145,10 +155,11 @@ namespace GammaCoop
                 {
                     string[] sy = hubSync ?? (simulate ? DemoSync : null);
                     s["hub"] = Dict("sel", hubSel, "status", Dict("build", hubBuildId.Length > 0 ? Dict("id", hubBuildId, "when", hubBuildWhen, "source", hubBuildSource) : null,
-                        "sync", sy != null ? Dict("tone", sy[0], "text", sy[1]) : null));
+                        "sync", sy != null ? Dict("tone", sy[0], "text", sy[1]) : null, "noGame", hubNoGame));
                     string rl = ResumeLine();
                     if (pendRoot != null) s["banner"] = Dict("text", "Обновление не закончено — [R] вернуть моды как были", "tone", "bad", "key", "R", "label", "Вернуть как было");
                     else if (rl != null) s["banner"] = Dict("text", rl, "tone", fprog.Finished ? "ok" : "warn", "key", null, "label", fprog.Finished ? "К установке" : "Продолжить", "menu", 0);
+                    else if (UpAvail()) s["banner"] = Dict("text", "Вышла " + upCheck.Latest + " — обновить?", "tone", "accent", "key", "U", "label", "Обновить");
                 }
                 if (hEdit) s["edit"] = Dict("title", hEditTitle, "hint", hEditHint, "label", hEditLabel.Trim(), "text", ed.Text, "seq", editSeq,
                     "browse", hEditBrowse.Length > 0 ? hEditBrowse : null, "msg", EditMsg(now));
@@ -201,7 +212,7 @@ namespace GammaCoop
                 keys = xMode == 1 ? new List<object> { KeyBtn("Esc", "Выйти без сохранения", false, false), KeyBtn("S", "Сохранить", true, false) }
                     : new List<object> { KeyBtn("Esc", "Назад", false, false), KeyBtn("R", "Сброс", false, false), KeyBtn("S", "Сохранить", true, false) };
             }
-            else keys = ParseKeys(p.Keys, p.Kind == "saved" ? "S" : null);
+            else keys = ParseKeys(p.Keys, p.Kind == "saved" ? "S" : (p.Kind == "team" && p.Data != null ? (string)p.Data["primary"] : null));
             if (p.Kind == "integrity" && p.Data != null) sub = (bool)p.Data["ok"] ? "Всё на месте" : "Есть что чинить";
             Dictionary<string, object> r = Dict("kind", p.Kind, "title", p.Title, "sub", sub, "lines", lines, "items", items, "sel", sel, "detail", detail, "keys", keys, "data", data);
             return r;
@@ -350,6 +361,10 @@ namespace GammaCoop
             new string[] { "hub: [G] base file confirm", "hub/basePlan" }, new string[] { "hub: [G] base file saved", "hub/baseDone" },
             new string[] { "hub: [K]", "hub/keys" },
             new string[] { "hub: [V] graphics saved", "hub/info" }, new string[] { "hub: [V]", "hub/gfx" },
+            new string[] { "hub: [S]", "hub/shots" }, new string[] { "hub: [J]", "hub/logs" },
+            new string[] { "hub: [T] confirm", "hub/confirm" }, new string[] { "hub: [T] page", "hub/team" }, new string[] { "hub: [A] confirm", "hub/confirm" }, new string[] { "hub: [A] page", "hub/achievements" }, new string[] { "hub: [Up] confirm", "hub/selfUpdate" },
+            new string[] { "hub: [addmod] pick", "hub/addModPick" }, new string[] { "hub: [addmod] confirm", "hub/addModConfirm" }, new string[] { "hub: [addmod] done", "hub/addModDone" },
+            new string[] { "hub: [N]", "hub/settings" }, new string[] { "hub: [M] check", "hub/moveCheck" }, new string[] { "hub: [M] done", "hub/moveDone" },
             new string[] { "hub: [L] crashes", "hub/crashes" }, new string[] { "hub: [L] back", "hub/" },
             new string[] { "hub: crash", "hub/" }, new string[] { "hub: sync", "hub/" },
             new string[] { "hub: [P] play profile page closed", "hub/" }, new string[] { "hub: [P] play profile chosen", "hub/" }, new string[] { "hub: [P]", "hub/playProfile" },
@@ -382,6 +397,22 @@ namespace GammaCoop
                     Dictionary<string, object> pdata = pd["data"] as Dictionary<string, object>;
                     if ((kind == "keys" || kind == "gfx") && (pdata == null || Cnt(pdata["rows"]) == 0)) ViewFail(label, kind + ": нет строк");
                     if (kind == "integrity" && pdata != null && (bool)pdata["ok"] != (label.IndexOf("all fine", StringComparison.Ordinal) >= 0)) ViewFail(label, "integrity ok не тот");
+                    if (kind == "shots" && (pdata == null || Cnt(pdata["files"]) != 4)) ViewFail(label, "shots: файлов " + (pdata == null ? -1 : Cnt(pdata["files"])));
+                    if (kind == "logs")
+                    {
+                        Dictionary<string, object> lv = pdata == null ? null : pdata["view"] as Dictionary<string, object>;
+                        if (lv == null || ((string)lv["text"]).Length == 0) ViewFail(label, "logs: пустой просмотр");
+                    }
+                    if (kind.StartsWith("addMod", StringComparison.Ordinal) && (pdata == null || ((string)pdata["profile"]).Length == 0)) ViewFail(label, kind + ": нет профиля");
+                    if (kind == "addModPick" && (pdata == null || Cnt(pdata["archives"]) != 1)) ViewFail(label, "addModPick: архивов " + (pdata == null ? -1 : Cnt(pdata["archives"])));
+                    if ((kind == "addModConfirm" || kind == "addModDone") && (pdata == null || ((string)pdata["name"]).Length == 0 || ((string)pdata["target"]).Length == 0)) ViewFail(label, kind + ": нет имени или папки");
+                    if (kind == "settings" && (pdata == null || ((string)pdata["root"]).Length == 0 || ((string)pdata["nick"]).Length == 0)) ViewFail(label, "settings: нет данных");
+                    if (kind == "team" && (pdata == null || ((string)pdata["mode"]).Length == 0 || (sn["team"] == null && label.IndexOf("offline", StringComparison.Ordinal) < 0))) ViewFail(label, "team: нет данных");
+                    if (kind == "team" && pdata != null && (string)pdata["mode"] == "host" && label.StartsWith("hub: [T] page host", StringComparison.Ordinal) && Cnt(pdata["members"]) != 3) ViewFail(label, "team: участников " + Cnt(pdata["members"]));
+                    if (kind == "achievements" && (pdata == null || (label.IndexOf("offline", StringComparison.Ordinal) < 0 && (Cnt(pdata["groups"]) != 13 || Cnt(pdata["items"]) != 47)))) ViewFail(label, "achievements: " + (pdata == null ? "нет данных" : Cnt(pdata["groups"]) + " групп, " + Cnt(pdata["items"]) + " достижений"));
+                    if (kind == "selfUpdate" && (pdata == null || ((string)pdata["latest"]).Length == 0)) ViewFail(label, "selfUpdate: нет версии");
+                    if (kind == "moveCheck" &&(pdata == null || Cnt(pdata["lines"]) == 0)) ViewFail(label, "moveCheck: нет строк");
+                    if (kind == "moveDone" && (pdata == null || ((string)pdata["to"]).Length == 0)) ViewFail(label, "moveDone: нет путей");
                     if (kind == "playProfile" && (pdata == null || Cnt(pdata["profiles"]) != 3)) ViewFail(label, "playProfile: профили");
                     if (kind == "saved" && (pdata == null || ((string)pdata["path"]).Length == 0)) ViewFail(label, "saved: нет пути");
                     if ((kind == "diff" || kind == "same") && (pdata == null || !pdata.ContainsKey("gamma"))) ViewFail(label, kind + ": нет данных");

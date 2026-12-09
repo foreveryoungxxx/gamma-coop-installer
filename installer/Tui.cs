@@ -217,6 +217,7 @@ namespace GammaCoop
             Safety.Log = Log;
             ProgressFile.Log = Log;
             Log("=== запуск " + startStamp + " ===");
+            MoverInit();
             root = Directory.Exists(@"D:\") ? @"D:\GAMES\STALKER_GAMMA" : @"C:\GAMES\STALKER_GAMMA";
             // an unfinished install of an earlier run: offer to continue it
             try
@@ -1115,6 +1116,23 @@ namespace GammaCoop
         }
 
         static Mutex singleInstance;
+        const string MutexName = @"Global\GammaCoopInstaller";
+
+        // the single-instance lock; a window that takes over from another one (a move that was handed over, "open from the new folder") waits for it up to a minute
+        static bool TakeInstanceLock()
+        {
+            bool first = true;
+            bool wait = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GC_MOVE")) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GC_WAIT_PID"));
+            DateTime until = DateTime.Now.AddSeconds(wait ? 60 : 0);
+            while (true)
+            {
+                try { singleInstance = new Mutex(true, MutexName, out first); }
+                catch (Exception) { return true; }   // cannot create the mutex: do not block the install over it
+                if (first || DateTime.Now >= until) return first;
+                try { singleInstance.Dispose(); } catch (Exception) { }
+                Thread.Sleep(300);
+            }
+        }
 
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
 
@@ -1133,9 +1151,7 @@ namespace GammaCoop
 
         int RunTui()
         {
-            bool first = true;
-            try { singleInstance = new Mutex(true, @"Global\GammaCoopInstaller", out first); }
-            catch (Exception) { first = true; }   // cannot create the mutex: do not block the install over it
+            bool first = TakeInstanceLock();
             if (!first)
             {
                 try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
@@ -1175,7 +1191,8 @@ namespace GammaCoop
                 Log("Сон ПК запрещён, TUI запущен");
                 StartAll();
                 HubInit();
-                if (CheckPendingUpdate()) { if (loadFile != null) Log("Сборка из лаунчера отложена: сначала незаконченное обновление"); }
+                if (MoveStartup()) { }   // a move handed over to this process / an unfinished one
+                else if (CheckPendingUpdate()) { if (loadFile != null) Log("Сборка из лаунчера отложена: сначала незаконченное обновление"); }
                 else if (loadFile != null) { Log("Сборка из лаунчера: " + loadFile); StartLoad(loadFile, loadRoot); }
                 Stopwatch sw = Stopwatch.StartNew();
                 long frameNo = 0;
@@ -1230,6 +1247,7 @@ namespace GammaCoop
             finally
             {
                 try { if (eng != null) eng.Shutdown(); } catch (Exception) { }
+                Mover.Abort();
                 try { if (o == null) o = Console.Out; o.Write("\x1b[0m\x1b[?25h\x1b[?1049l"); o.Flush(); } catch (Exception) { }
                 SetThreadExecutionState(ES_CONTINUOUS);
                 if (haveMode) SetConsoleMode(hOut, oldMode);

@@ -1544,7 +1544,7 @@ namespace GammaCoop
             string args = "/nologo /target:winexe /optimize /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /out:" + Quote(exeOut);
             string ico = System.IO.Path.Combine(appDir, @"launcher\icon.ico");
             if (File.Exists(ico)) args += " /win32icon:" + Quote(ico);
-            foreach (string s in new string[] { "Launcher.cs", "CrashLogs.cs", "SyncCheck.cs" }) args += " " + Quote(System.IO.Path.Combine(appDir, @"launcher\" + s));
+            foreach (string s in new string[] { "Launcher.cs", "CrashLogs.cs", "SyncCheck.cs", "Team.cs", "Achievements.cs" }) args += " " + Quote(System.IO.Path.Combine(appDir, @"launcher\" + s));
             System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(csc, args);
             psi.UseShellExecute = false; psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
@@ -1655,6 +1655,18 @@ namespace GammaCoop
                     catch (Exception e)
                     {
                         log("GAMMA Coop.exe занят (" + (i + 1) + "/" + tries + "): " + e.Message);
+                        // a running exe (the --net daemon) can still be renamed: move it aside, the new one takes its place
+                        if (i >= 1 && i + 1 < tries && File.Exists(exeOut))
+                        {
+                            try
+                            {
+                                foreach (string old in Directory.GetFiles(System.IO.Path.GetDirectoryName(exeOut), System.IO.Path.GetFileName(exeOut) + ".old*"))
+                                    try { File.Delete(old); } catch (Exception) { }
+                                File.Move(exeOut, exeOut + ".old" + DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                                continue;
+                            }
+                            catch (Exception e2) { log("Не удалось отодвинуть занятый GAMMA Coop.exe: " + e2.Message); }
+                        }
                         if (i + 1 < tries) System.Threading.Thread.Sleep(1000);
                     }
                 }

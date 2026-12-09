@@ -52,8 +52,8 @@ public class SyncResult
 
 public static class SyncCheck
 {
-    const string McmModName = "G.A.M.M.A. MCM values - Rename to keep your personal changes";   // same as Coop.McmModName
-    const string CoopMcmMod = "GAMMA Coop - host MCM";                                          // same as Coop.CoopMcmMod
+    internal const string McmModName = "G.A.M.M.A. MCM values - Rename to keep your personal changes";   // same as Coop.McmModName
+    internal const string CoopMcmMod = "GAMMA Coop - host MCM";                                          // same as Coop.CoopMcmMod
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };   // a real build's manifest.json is over 2 MB (the 2 MB default throws)
 
     // set by the launcher after it turned the long path support on (AppContext switches); the hub leaves it false
@@ -268,6 +268,32 @@ public static class SyncCheck
         }
     }
 
+    // the mods enabled in the player's own profile (play_profile.txt, else the selected one), separators left out; null + error text when there is no modlist
+    internal static List<string> FriendEnabled(string root, out string profile, out string error)
+    {
+        string coop = Path.Combine(root, "GAMMA Coop"), gamma = Path.Combine(root, "GAMMA");
+        profile = null; error = "";
+        try
+        {
+            string pf = Path.Combine(coop, "play_profile.txt");
+            if (File.Exists(pf)) { string n = File.ReadAllText(pf, Encoding.UTF8).Trim(); if (ProfileExists(gamma, n)) profile = n; }
+        }
+        catch (Exception) { }
+        if (profile == null) profile = SelectedProfile(gamma);
+        string ml = Path.Combine(gamma, @"profiles\" + profile + @"\modlist.txt");
+        if (!File.Exists(ml)) { error = "нет modlist.txt профиля " + profile; return null; }
+        List<string> list = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string line in File.ReadAllLines(ml, Encoding.UTF8))
+        {
+            if (line.Length < 2 || line[0] != '+') continue;
+            string n = line.Substring(1).TrimEnd();
+            if (n.EndsWith("_separator", StringComparison.OrdinalIgnoreCase) || !seen.Add(n)) continue;
+            list.Add(n);
+        }
+        return list;
+    }
+
     static void Add(SyncResult r, string mod, string kind, string example)
     {
         SyncProblem p = new SyncProblem();
@@ -275,7 +301,7 @@ public static class SyncCheck
         r.Problems.Add(p);
     }
 
-    static bool HasRealFile(string dir, string mod)
+    internal static bool HasRealFile(string dir, string mod)
     {
         try
         {
@@ -314,7 +340,7 @@ public static class SyncCheck
     }
 
     // files MO2 or the mod itself rewrites: they legitimately differ between two PCs (same as Integrity.Noise)
-    static bool Noise(string mod, string rel)
+    internal static bool Noise(string mod, string rel)
     {
         string low = rel.ToLowerInvariant();
         if (low == "meta.ini" || low.EndsWith(".bak") || low.EndsWith(".mohidden") || low.EndsWith(".log")) return true;

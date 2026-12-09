@@ -36,6 +36,7 @@ function tf(size, cls) {
 }
 const KCL = { Enter: 'Enter', Esc: 'Esc', Del: 'Del', Up: '↑', Down: '↓', Left: '←', Right: '→', PageUp: 'PgUp', PageDown: 'PgDn' };
 const kc = k => '<span class="kc">' + esc(KCL[k] || String(k).toUpperCase()) + '</span>';
+const BETA = '<span class="beta" title="Установка с нуля ещё проверяется">бета</span>';
 function btn(k, label, o) {
   o = o || {};
   return '<button class="btn' + (o.primary ? ' primary' : '') + (o.danger ? ' danger' : '') + (o.sm ? ' sm' : '') + '" data-act="key" data-k="' + esc(k) + '"' + (o.nav ? ' data-nav="1"' : '') + '>' + esc(label) + (k ? kc(k) : '') + '</button>';
@@ -87,21 +88,28 @@ const NAV = [
     { id: 'load', l: 'Загрузить сборку', kc: '2', menu: 1 },
     { id: 'save', l: 'Сохранить сборку', kc: '3', menu: 2 },
     { id: 'repair', l: 'Починить кооп', kc: '4', menu: 3 },
-    { id: 'integrity', l: 'Проверить целостность', kc: '5', menu: 4 } ] },
+    { id: 'integrity', l: 'Проверить целостность', kc: '5', menu: 4 },
+    { id: 'addmod', l: 'Добавить мод', kc: 'M', key: 'M' } ] },
+  { g: 'Сообщество', items: [
+    { id: 'team', l: 'Команда', kc: 'T', key: 'T' }, { id: 'achievements', l: 'Достижения', kc: 'A', key: 'A' } ] },
+  { g: 'Журналы', items: [
+    { id: 'shots', l: 'Скриншоты', kc: 'S', key: 'S' }, { id: 'logs', l: 'Логи', kc: 'J', key: 'J' }, { id: 'crashes', l: 'Вылеты', kc: 'L', key: 'L' } ] },
   { g: 'Настройки', items: [
-    { id: 'keys', l: 'Клавиши', kc: 'K', key: 'K' }, { id: 'gfx', l: 'Графика', kc: 'V', key: 'V' }, { id: 'crashes', l: 'Вылеты', kc: 'L', key: 'L' } ] },
+    { id: 'settings', l: 'Общие', kc: 'N', key: 'N' }, { id: 'keys', l: 'Клавиши', kc: 'K', key: 'K' }, { id: 'gfx', l: 'Графика', kc: 'V', key: 'V' } ] },
   { g: 'Для хоста', items: [
     { id: 'helper', l: 'Моды для починки', kc: 'H', key: 'H' }, { id: 'base', l: 'Файл базы G.A.M.M.A.', kc: 'G', key: 'G' } ] },
-  { g: 'Установка', items: [{ id: 'install', l: 'Установить G.A.M.M.A. с нуля', kc: '1', menu: 0 }] },
+  { g: 'Установка', items: [{ id: 'install', l: 'Установить с нуля', kc: '1', menu: 0, beta: true }] },
 ];
 const KIND_NAV = {
   rootList: 'load', askRoot: 'load', buildList: 'load', diff: 'load', same: 'load', fullSync: 'load', closeGame: 'load', pending: 'load',
   profilePick: 'save', saved: 'save', integrity: 'integrity', repairOffer: 'repair', repairConfirm: 'repair',
-  keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
+  addModPick: 'addmod', addModChoose: 'addmod', addModConfirm: 'addmod', addModExists: 'addmod', addModFomod: 'addmod', addModDone: 'addmod',
+  keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', shots: 'shots', logs: 'logs', settings: 'settings', moveCheck: 'settings', moveDone: 'settings', team: 'team', achievements: 'achievements', selfUpdate: 'settings', rendererPick: 'settings', movePending: 'settings', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
 };
 function navId(s) {
   if (s.nav) return s.nav;
   if (s.screen === 'install' || s.screen === 'progress') return s.screen === 'install' ? 'install' : null;
+  if (s.page && s.page.kind === 'confirm') return (s.page.data && s.page.data.nav) || null;
   if (s.page) return KIND_NAV[s.page.kind] || null;
   return s.job ? null : 'home';
 }
@@ -109,12 +117,12 @@ function playBlock(s) {
   const p = s.app.play || { profile: '', can: false, why: '' }, off = !p.can || s.locked;
   return '<div class="play"><div title="' + esc(p.can ? '' : p.why) + '"><button class="btn primary playbtn"' + (off ? ' disabled' : '') + ' data-act="key" data-k="F5"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>Запустить G.A.M.M.A.' + kc('F5') + '</button></div>' +
     (p.can ? '' : '<div class="pl-why">' + esc(p.why) + '</div>') +
-    '<div class="pl-line"><span>профиль: «' + esc(p.profile) + '»</span><button class="lnk"' + (s.locked ? ' disabled' : '') + ' data-act="key" data-k="P" data-nav="1">сменить' + kc('P') + '</button></div></div>';
+    (p.profile ? '<div class="pl-line"><span>профиль: «' + esc(p.profile) + '»</span><button class="lnk"' + (s.locked ? ' disabled' : '') + ' data-act="key" data-k="P" data-nav="1">сменить' + kc('P') + '</button></div>' : '') + '</div>';
 }
 function renderSide(s) {
   const on = navId(s);
   const ver = s.app.version + ' · G.A.M.M.A. ' + s.app.gamma + ' · xrRazom ' + s.app.xr;
-  let h = '<div class="brand">' + tf(30, 'sm') + '<div><b>G.A.M.M.A. COOP</b><small>' + esc(ver) + '</small></div></div>' + playBlock(s) + '<nav class="nav' + (s.locked ? ' locked' : '') + '">';
+  let h = '<div class="brand">' + tf(30, 'sm') + '<div><b>G.A.M.M.A. COOP</b><small>' + esc(ver) + '</small>' + (s.app.update ? '<button class="upchip" title="Вышла новая версия — обновить" data-act="key" data-k="U" data-nav="1">↑ ' + esc(s.app.update.latest) + '</button>' : '') + '</div></div>' + playBlock(s) + '<nav class="nav' + (s.locked ? ' locked' : '') + '">';
   NAV.forEach(g => {
     h += '<div class="ng">' + g.g + '</div>';
     g.items.forEach(it => {
@@ -122,11 +130,11 @@ function renderSide(s) {
       if (it.id === 'home') attr = s.page ? ' data-act="key" data-k="Esc" data-nav="1"' : '';
       else if (it.menu != null) attr = ' data-act="menu" data-i="' + it.menu + '"';
       else attr = ' data-act="key" data-k="' + it.key + '" data-nav="1"';
-      h += '<button class="ni' + (on === it.id ? ' on' : '') + '"' + attr + '><span class="l">' + it.l + '</span>' + (it.kc ? kc(it.kc) : '') + '</button>';
+      h += '<button class="ni' + (on === it.id ? ' on' : '') + (it.beta ? ' wrapl' : '') + '"' + attr + '><span class="l">' + it.l + '</span>' + (it.beta ? BETA : '') + (it.kc ? kc(it.kc) : '') + '</button>';
     });
   });
   h += '</nav><div class="side-foot"><div class="lbl">Папка игры</div><div class="path mono" title="' + esc(s.app.root || '') + '">' + esc(s.app.root || 'не выбрана') + '</div>' +
-    '<div class="orig">Оригинал: ' + esc(s.app.official) + ' · чужие копии — на свой риск</div></div>';
+    '<div class="orig" title="Оригинал: ' + esc(s.app.official) + ' · чужие копии — на свой риск">Оригинал: ' + esc(s.app.official) + ' · чужие копии — на свой риск</div></div>';
   return h;
 }
 
@@ -139,6 +147,7 @@ const HUB = [
   { t: 'Проверить целостность', d: 'сверю моды со списком файлов хоста: что пропало или изменилось, и что делать', ic: 'integrity' },
 ];
 const HUB_ORDER = [1, 2, 3, 4, 0];
+const HUB_ORDER_NOGAME = [0, 1, 2, 3, 4];
 const TITLE = 'S.T.A.L.K.E.R. G.A.M.M.A. COOP';
 function renderHome(s) {
   const a = s.app, st = (s.hub && s.hub.status) || {}, sel = s.hub ? s.hub.sel : 0;
@@ -146,14 +155,38 @@ function renderHome(s) {
   let h = '<div class="home"><div class="hero">' + tf(84) + '<div><h1 id="hero-title">' + esc(scr.done ? TITLE : scrambled(0)) + '</h1><div class="sub">G.A.M.M.A. Coop · установщик ' + esc(a.version) + ' · для G.A.M.M.A. ' + esc(a.gamma) + ' · xrRazom ' + esc(a.xr) + '</div></div></div>';
   let dl = '<dt>Папка</dt><dd class="mono">' + esc(a.root || 'не выбрана') + '</dd><dt>Сборка</dt><dd>' +
     (st.build ? '<span class="mono t-text">' + esc(st.build.id) + '</span> <span class="t-muted">· ' + esc(st.build.when) + ' · с ' + esc(st.build.source) + '</span>' : '<span class="t-muted">пока не загружена</span>') + '</dd>';
-  if (a.play) dl += '<dt>Профиль</dt><dd class="row"><span class="grow t-text">«' + esc(a.play.profile) + '»</span><button class="btn sm" data-act="key" data-k="P">Сменить' + kc('P') + '</button></dd>';
+  if (a.play && a.play.profile) dl += '<dt>Профиль</dt><dd class="row"><span class="grow t-text">«' + esc(a.play.profile) + '»</span><button class="btn sm" data-act="key" data-k="P">Сменить' + kc('P') + '</button></dd>';
+  if (a.radmin) dl += '<dt>Radmin VPN</dt><dd class="row">' + radminRow(a.radmin) + '</dd>';
+  dl += '<dt>Команда</dt><dd class="row">' + teamRow(s.team) + '</dd>';
   if (st.sync) dl += '<dt>Состояние</dt><dd class="row ' + tc(st.sync.tone) + '"><span class="grow">' + ft(st.sync.text) + '</span><button class="btn sm" data-act="menu" data-i="4">Проверить' + kc('5') + '</button></dd>';
   h += panel('Твоя игра', '<dl class="stat">' + dl + '</dl>');
-  h += '<div class="cards">' + HUB_ORDER.map((i, n) => {
-    const c = HUB[i];
-    return '<button class="acard' + (c.wide ? ' wide' : '') + (sel === i ? ' sel' : '') + '" data-act="menu" data-i="' + i + '"><span class="ai">' + ICONS[c.ic] + '</span><span class="at">' + c.t + kc(i + 1) + '</span><span class="ad">' + c.d + '</span></button>';
-  }).join('') + '</div></div>';
+  const noGame = !!st.noGame;
+  h += '<div class="cards">' + (noGame ? HUB_ORDER_NOGAME : HUB_ORDER).map((i, n) => {
+    const c = HUB[i], hero = noGame && i === 0, wide = noGame ? hero : c.wide;
+    return '<button class="acard' + (wide ? ' wide' : '') + (hero ? ' first' : '') + (sel === i ? ' sel' : '') + '" data-act="menu" data-i="' + i + '"><span class="ai">' + ICONS[c.ic] + '</span><span class="at">' + c.t + (i === 0 ? BETA : '') + kc(i + 1) + '</span><span class="ad">' + c.d + '</span></button>';
+  }).join('') + '</div>';
+  h += '<div class="useful"><span class="ul">Полезное</span><button class="btn sm" data-act="key" data-k="D">Аддоны Anomaly на ModDB ↗' + kc('D') + '</button></div></div>';
   return h;
+}
+function teamRow(t) {
+  let txt, tone = 't-muted';
+  if (!t) txt = 'узнаю…';
+  else if (t.offline) txt = 'лаунчер не запущен';
+  else if (t.role === 'host') {
+    const on = (t.members || []).filter(m => m.online && m.state !== 'pending').length;
+    if (t.team) { txt = esc(t.team) + ' · ' + on + ' онлайн'; tone = 't-ok'; } else txt = 'нет команды';
+  } else {
+    const me = t.me || {}, on = (me.roster || []).filter(m => m.online).length;
+    if (me.state === 'member') { txt = esc(me.team || t.team) + ' · ' + on + ' онлайн'; tone = 't-ok'; }
+    else if (me.state === 'searching' || me.state === 'pending') { txt = 'ждём ответа хоста'; tone = 't-warn'; }
+    else txt = 'нет команды';
+  }
+  return '<span class="dot ' + tone + '"></span><span class="grow ' + tone + '">' + txt + '</span><button class="btn sm" data-act="key" data-k="T" data-nav="1">Открыть' + kc('T') + '</button>';
+}
+function radminRow(r) {
+  if (r.state === 'on') return '<span class="dot t-ok"></span><span class="grow t-ok">запущен' + (r.ip ? ' · IP <span class="mono">' + esc(r.ip) + '</span>' : '') + '</span>' + (r.gui ? '' : '<button class="btn sm" data-act="key" data-k="W">Открыть' + kc('W') + '</button>');
+  if (r.state === 'off') return '<span class="dot t-warn"></span><span class="grow t-warn">не запущен</span><button class="btn sm" data-act="key" data-k="W">Запустить Radmin' + kc('W') + '</button>';
+  return '<span class="dot t-muted"></span><span class="grow t-muted">не установлен</span><button class="btn sm" data-act="key" data-k="W">Скачать Radmin VPN ↗' + kc('W') + '</button>';
 }
 const CH = '#%&*+=?@0123456789ABCDEF';
 function scrambled(f) {
@@ -182,7 +215,11 @@ function listHtml(items, sel, detail, o) {
 }
 const toneBox = (p, tone) => callout(tone, lines(p.lines), '', 'big');
 
-const INLINE = { saved: ['R'], diff: ['P', 'B'], keys: ['C', 'V'] };
+const INLINE = { saved: ['R'], diff: ['P', 'B'], keys: ['C', 'V'], settings: ['Enter', 'E', 'M', 'U', 'S', 'R'], team: ['E', 'R', 'X', 'W'], achievements: ['Del'], addModPick: ['O', 'D'] };
+/* add a mod (part C) */
+const AMEXT = { zip: 'ZIP', '7z': '7Z', rar: 'RAR' };
+const amProf = (d, withBtn) => '<div class="amprof"><span class="t-muted">Мод встанет в профиль</span><b class="t-text">«' + esc(d.profile) + '»</b>' + (withBtn ? '<button class="btn sm" data-act="key" data-k="P">Сменить' + kc('P') + '</button>' : '') + '</div>';
+const amKv = rows => '<dl class="kv">' + rows.filter(r => r).map(r => '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>').join('') + '</dl>';
 const KINDS = {
   rootList(p) {
     return '<div class="stack">' + lines(p.lines) + listHtml(p.items || [], p.sel, null, { fmt: it => '<span class="grow mono">' + esc(it) + '</span>' + (isPath(it) ? '' : '') }) + '</div>';
@@ -268,6 +305,89 @@ const KINDS = {
     return '<div class="stack">' + panel('', lines(p.lines)) + (rows.length ? '<div class="tblwrap"><table class="tbl"><thead><tr><th style="width:190px">Дата</th><th>Причина</th></tr></thead><tbody>' +
       rows.map((r, i) => '<tr class="rw' + (i === p.sel ? ' sel' : '') + '" data-act="select" data-i="' + i + '" data-dbl="1"><td class="mono">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>').join('') + '</tbody></table></div>' : '') + '</div>';
   },
+  shots(p) {
+    const d = p.data || {}, fl = d.files || [];
+    if (!fl.length) return '<div class="stack">' + panel('', '<div class="empty">' + icon('warn', '!', 'big') + '<div class="mt">' + lines(p.lines) + '</div></div>') + (d.dir ? '<div><div class="ph">Папка:</div>' + pathbox(d.dir, true) + '</div>' : '') + '</div>';
+    return '<div class="shotsbox"><div class="sline"><span class="t-dim">Скриншотов: ' + fl.length + '</span><span class="grow mono t-muted sdir">' + esc(d.dir) + '</span></div><div class="sgrid">' + fl.map((f, i) =>
+      '<div class="scard' + (i === p.sel ? ' sel' : '') + '" data-act="select" data-i="' + i + '" data-dbl="1" title="' + esc(f.name) + '"><div class="th">' +
+      (f.img ? '<img loading="lazy" decoding="async" alt="" src="' + esc(f.src || (d.base + encodeURIComponent(f.name))) + '">' : '<div class="dds">DDS</div>') +
+      '</div><div class="cap"><span class="cd">' + esc(f.when) + '</span><span class="cs">' + esc(f.size) + '</span></div></div>').join('') + '</div></div>';
+  },
+  logs(p) {
+    const d = p.data || {}, it = d.items || [], v = d.view;
+    if (!it.length || !v) return '<div class="stack">' + panel('', '<div class="empty">' + icon('warn', '!', 'big') + '<div class="mt">' + lines(p.lines) + '</div></div>') + '</div>';
+    return '<div class="logsbox"><div class="lglist">' + it.map((m, i) => '<div class="lgi' + (i === p.sel ? ' sel' : '') + '" data-act="select" data-i="' + i + '" data-dbl="1"><div class="r1"><span class="gchip">' + esc(m.group) + '</span><span class="nm">' + esc(m.name) + '</span></div><div class="r2">' + esc(m.when) + ' · ' + esc(m.size) + '</div></div>').join('') + '</div>' +
+      '<div class="lgview"><div class="lgh"><div class="row"><span class="gchip">' + esc(v.group) + '</span><b class="lgn grow">' + esc(v.name) + '</b><span class="t-dim sm-t">' + esc(v.size) + '</span></div>' + pathbox(v.path, true) +
+      (v.truncated ? '<div class="t-warn sm-t">последние 64 КБ — файл больше</div>' : '') + '</div><pre class="lgpre" id="logpre" data-name="' + esc(v.path) + '">' + esc(v.text) + '</pre></div></div>';
+  },
+  addModPick(p) {
+    const d = p.data || {}, ar = d.archives || [];
+    let h = '<div class="stack">' + amProf(d, true);
+    if (ar.length) {
+      h += '<div class="ph" style="margin:0">Новые архивы из «Загрузок»</div><div class="amgrid">' + ar.map((a, i) => '<div class="amcard' + (i === p.sel ? ' sel' : '') + '" data-act="select" data-i="' + i + '" data-dbl="1" title="' + esc(a.name) + '"><span class="amft ' + esc(a.ext) + '">' + esc(AMEXT[a.ext] || 'ARC') + '</span><div class="amb"><div class="amn">' + esc(a.name) + '</div><div class="amm">' + esc(a.size) + ' · ' + esc(a.when) + '</div></div></div>').join('') + '</div>';
+    } else h += panel('', '<div class="empty">' + icon('warn', '!', 'big') + '<div class="mt"><p class="p t-text">В «Загрузках» нет архивов модов (.zip .7z .rar).</p><p class="p t-muted">Выбери файл или папку с модом сам или найди мод на ModDB.</p></div></div>');
+    return h + '<div class="row wrap" style="gap:10px">' + btn('O', 'Выбрать файл…', {}) + btn('D', 'Найти на ModDB ↗', {}) + '</div></div>';
+  },
+  addModChoose(p) {
+    const d = p.data || {}, rs = d.roots || [];
+    return '<div class="stack">' + amProf(d, true) + '<div class="p t-text" style="margin:0">В архиве несколько вариантов — выбери нужный <span class="t-muted">(часто «Main» / «Base» сначала, патчи потом отдельно)</span></div>' +
+      listHtml(rs, p.sel, null, { fmt: r => '<span class="grow mono">' + esc(r.rel) + '</span>' + badge('файлов ' + r.files) + badge(r.size) + (r.wrap ? badge('в gamedata', 'muted') : '') }) + '</div>';
+  },
+  addModConfirm(p) {
+    const d = p.data || {};
+    return '<div class="stack">' + amProf(d, true) + callout('accent', '<p>Мод встанет первым в списке — с самым высоким приоритетом: при конфликте файлов победят его файлы.</p>', '', 'big') +
+      panel('Что сделаю', amKv([['Имя мода', '<b class="t-text">' + esc(d.name) + '</b> <button class="lnk" data-act="key" data-k="N">изменить' + kc('N') + '</button>'], ['Профиль', '«' + esc(d.profile) + '»'], [d.isDir ? 'Папка' : 'Архив', esc(d.archive)],
+        ['Файлов', d.files + ' · ' + esc(d.size) + (d.wrap ? ' · положу в gamedata' : '')], ['Папка мода', '<span class="mono">' + esc(d.target) + '</span>']])) +
+      (d.replace ? callout('warn', '<p>Старая папка этого мода уйдёт в резерв: <span class="mono">' + esc(d.backup) + '</span></p>', '', 'big') : '') + '</div>';
+  },
+  addModExists(p) {
+    const d = p.data || {};
+    return '<div class="stack">' + amProf(d, true) + callout('warn', '<p>Мод «' + esc(d.name) + '» уже стоит в этой игре:</p><p class="mono">' + esc(d.target) + '</p>', 'Такое имя занято', 'big') +
+      panel('Что можно сделать', amKv([['Заменить', 'старая папка уйдёт в резерв: <span class="mono">' + esc(d.backup) + '</span>, на её место встанет новый мод'], ['Другое имя', 'поставлю рядом, под новым именем']])) + '</div>';
+  },
+  addModFomod(p) {
+    const d = p.data || {};
+    return '<div class="stack">' + amProf(d, false) + callout('warn', '<p>У мода свой установщик с выбором опций (FOMOD). Его ставит Mod Organizer: открой его → «Установить мод» (значок диска) → выбери этот архив.</p>', 'FOMOD', 'big') +
+      '<div><div class="ph">' + (d.isDir ? 'Папка' : 'Архив') + '</div>' + pathbox(d.input, true) + '</div></div>';
+  },
+  addModDone(p) {
+    const d = p.data || {};
+    return '<div class="stack">' + panel('', '<div class="big-ok">' + statusIco('ok', true) + '<div><h2 class="t-ok">Мод «' + esc(d.name) + '» добавлен в профиль «' + esc(d.profile) + '»</h2><div class="t-muted" style="margin-top:6px">Он первый в списке — с самым высоким приоритетом</div></div></div>') +
+      panel('Где лежит', amKv([['Папка мода', '<span class="mono">' + esc(d.target) + '</span>'], ['Файлов', d.files + ' · ' + esc(d.size)], d.modlistBackup ? ['Список модов', 'старый список сохранён: <span class="mono">' + esc(d.modlistBackup) + '</span>'] : null])) +
+      (d.host ? callout('accent', '<p>Пересохрани сборку — друзья получат мод по сети при запуске. Кнопка «Сохранить сборку» внизу.</p>', '', 'big')
+        : callout('warn', '<p>Если у хоста этого мода нет — у вас будет конфликт при игре вместе. Лучше пусть хост добавит мод у себя и пересохранит сборку.</p>', '', 'big')) + '</div>';
+  },
+  settings(p) {
+    const d = p.data || {};
+    const row = (i, label, path) => '<div class="srow"><div class="sl">' + esc(label) + '</div><div class="spv mono" title="' + esc(path) + '">' + esc(path) + '</div><button class="btn sm" data-act="selenter" data-i="' + i + '">Открыть в проводнике</button></div>';
+    return '<div class="stack">' +
+      panel('Папки', '<div class="srows">' + row(0, 'Папка игры', d.root) + row(1, 'G.A.M.M.A. (Mod Organizer)', d.gamma) + row(2, 'Anomaly', d.anomaly) + '</div>') +
+      panel('Команда', '<div class="row"><div class="grow"><div class="sl">Ник для команды</div><div class="nick">' + esc(d.nick) + '</div><div class="t-dim sm-t">Так тебя видят друзья в команде. До 32 символов.</div></div>' + btn('E', 'Изменить', { sm: true }) + '</div>') +
+      panel('Запуск игры', '<div class="optrow"><div class="ol">Как стартует игра</div><div class="seg"><button class="' + (d.startMode === 'mo2' ? '' : 'on') + '" ' + (d.startMode === 'mo2' ? 'data-act="key" data-k="S"' : '') + '>Сразу в игру</button><button class="' + (d.startMode === 'mo2' ? 'on' : '') + '" ' + (d.startMode === 'mo2' ? '' : 'data-act="key" data-k="S"') + '>Открывать Mod Organizer</button></div>' + kc('S') + '</div>' +
+        '<div class="optrow"><div class="ol">Рендер</div><div class="grow"><b class="t-text">' + esc(d.rendererLabel) + '</b><div class="t-dim sm-t">Каким запуском Anomaly открывать игру. Кнопка «Запустить» не меняется.</div></div>' + btn('R', 'Выбрать', { sm: true }) + '</div>') +
+      panel('Установщик', updRow(d.installer)) +
+      panel('Переезд', '<p class="p t-text">Перенесу всю игру — Anomaly, G.A.M.M.A. и GAMMA Coop — в другую папку или на другой диск. Сначала проверю место, пути и запущенные программы и покажу, что сделаю. Ярлыки, ModOrganizer.ini и файлы кооп поправлю сам.</p>' +
+        '<p class="p t-muted">На тот же диск игра переезжает мгновенно (папка просто переименуется). На другой диск копируется, проверяется, и только потом старая папка удаляется. Если что-то прервётся, при следующем запуске предложу закончить.</p><div class="mt">' + btn('M', 'Переехать…', {}) + '</div>') + '</div>';
+  },
+  moveCheck(p) {
+    const d = p.data || {}, ls = d.lines || [];
+    return '<div class="stack"><div class="g2"><div><div class="ph">Откуда</div>' + pathbox(d.from, true) + '</div><div><div class="ph">Куда</div>' + pathbox(d.to, true) + '</div></div>' +
+      panel('Проверка', '<div class="checks mvl">' + ls.map(l => '<div class="chk ' + tc(l.tone === 'ok' ? 'text' : l.tone) + '">' + statusIco(l.tone) + '<span>' + esc(l.text) + '</span></div>').join('') + '</div>') +
+      (d.canGo ? '<div class="p t-muted sm-t">Пока ничего не тронуто. «Переехать» начнёт переезд' + (d.mode === 'copy' ? ': игра скопируется и проверится, и только потом старая папка удалится.' : ': папка просто переименуется.') + '</div>'
+        : callout('bad', '<p>Пока есть красные пункты, переезжать нельзя. Поправь их и проверь снова.</p>', '', 'big')) + '</div>';
+  },
+  moveDone(p) {
+    const d = p.data || {};
+    let h = '<div class="stack">' + panel('', '<div class="big-ok">' + statusIco('ok', true) + '<div><h2 class="t-ok">Игра переехала</h2><div class="t-muted" style="margin-top:6px">Теперь она лежит на новом месте</div></div></div>') +
+      '<div class="g2"><div><div class="ph">Было</div>' + pathbox(d.from) + '</div><div><div class="ph">Стало</div>' + pathbox(d.to, true) + '</div></div>';
+    h += panel('Что поправлено', '<div class="ph" style="margin-bottom:8px">Файлы с путями (' + (d.fixed || []).length + ')</div>' + ((d.fixed || []).length ? chips(d.fixed) : '<div class="t-muted">править было нечего</div>') +
+      ((d.links || []).length ? '<div class="ph mt2" style="margin-bottom:8px">Ярлыки (' + d.links.length + ')</div>' + chips(d.links, 'ok') : '') +
+      (d.mode === 'copy' ? '<div class="p ' + (d.oldDeleted ? 't-ok' : 't-warn') + ' mt">' + (d.oldDeleted ? 'Копия проверена, старая папка удалена.' : 'Старая папка осталась.') + '</div>' : ''));
+    (d.warnings || []).forEach(w => { h += callout('warn', '<p>' + esc(w) + '</p>', '', 'big'); });
+    h += panel('Windows Defender', '<div class="row"><div class="grow t-text">Добавлю в исключения новые папки игры (ANOMALY, GAMMA, GAMMA\\cache) и уберу старые.</div>' + btn('D', 'Обновить исключения', { sm: true }) + '</div>');
+    return h + '</div>';
+  },
+  movePending(p) { return '<div class="stack">' + callout((p.data && p.data.confirm) ? 'bad' : 'warn', lines(p.lines), (p.data && p.data.confirm) ? 'Отменить переезд' : 'Переезд не закончен', 'big') + '</div>'; },
   playProfile(p) {
     const d = p.data || {}, pr = d.profiles || [];
     return '<div class="stack"><div class="p t-text" style="margin:0">' + esc((p.lines[0] || {}).t || '') + '</div>' + listHtml(pr.map(x => x.name), p.sel, null, { fmt: (n, i) => {
@@ -276,9 +396,85 @@ const KINDS = {
     } }) + '<div class="p t-muted sm-t">' + esc(d.note) + '</div></div>';
   },
   pending(p) { return '<div class="stack">' + callout('bad', lines(p.lines), 'Обновление не закончено', 'big') + '</div>'; },
+  team: teamPage, achievements: achPage,
+  confirm(p) { return '<div class="stack">' + callout('warn', lines(p.lines), 'Подтверди', 'big') + '</div>'; },
+  selfUpdate(p) { const d = p.data || {}; return '<div class="stack">' + callout('accent', lines(p.lines), 'Обновление установщика', 'big') + panel('', amKv([['Сейчас', esc(d.current)], ['Вышла', '<b class="t-ok">' + esc(d.latest) + '</b>']])) + '</div>'; },
+  rendererPick(p) {
+    const d = p.data || {};
+    return '<div class="stack">' + lines(p.lines) + listHtml(p.items || [], p.sel, null, { fmt: (it, i) => '<span class="grow">' + esc(it) + '</span>' + ((i === 0 && !d.current) || (i > 0 && String(it).toLowerCase() === String(d.current || '').toLowerCase()) ? badge('сейчас', 'accent') : '') }) + '</div>';
+  },
   error(p) { return '<div class="stack">' + callout('bad', lines(p.lines), '', 'big') + '</div>'; },
   info(p) { return '<div class="stack">' + callout('accent', lines(p.lines), '', 'big') + '</div>'; },
 };
+function updRow(u) {
+  u = u || {};
+  if (u.mode === 'friend') return '<div class="row"><div class="grow"><div class="sl">Установщик</div><div class="nick">' + esc(u.current) + '</div><div class="t-dim sm-t">Ты обновляешься вместе со сборкой хоста: [2] Загрузить сборку.</div></div></div>';
+  return '<div class="row"><div class="grow"><div class="sl">Установщик</div><div class="nick">' + esc(u.current) + '</div>' + (u.newer ? '<div class="t-ok sm-t">Вышла ' + esc(u.latest) + '</div>' : '<div class="t-dim sm-t">Версия берётся с GitHub.</div>') + '</div>' + btn('U', u.newer ? 'Обновить до ' + u.latest : 'Проверить обновления', { sm: true, primary: !!u.newer }) + '</div>';
+}
+const SEVS = { 1: ['bad', '1 · Критично — не сыграете вместе / вылет'], 2: ['warn', '2 · Серьёзно — возможен рассинхрон'], 3: ['accent', '3 · Заметно — разный звук и тексты'], 4: ['muted', '4 · Только у тебя — графика и интерфейс'] };
+const sevChips = c => [0, 1, 2, 3].map(i => (c && c[i] > 0) ? '<span class="sevchip s' + (i + 1) + '" title="' + esc(SEVS[i + 1][1]) + '">' + c[i] + '</span>' : '').join('');
+const STCOL = { idle: 'ok', mo2: 'warn', game: 'accent' };
+function teamMembers(d, p) {
+  return '<div class="mlist">' + (d.members || []).map((m, i) => '<div class="mrow' + (i === p.sel ? ' sel' : '') + (m.pending ? ' pend' : '') + '" data-act="select" data-i="' + i + '"><span class="dot ' + (m.pending ? 't-warn' : (m.online ? 't-ok' : 't-dim')) + '"></span>' +
+    '<span class="mn">' + esc(m.nick) + (m.isHost ? '<em>хост</em>' : '') + '</span><span class="ms ' + tc(m.pending ? 'warn' : (m.online ? STCOL[m.status] || 'ok' : 'dim')) + '">' + esc(m.statusText) + '</span>' +
+    '<span class="mv mono">' + esc(m.app || '') + '</span><span class="mb mono">' + esc(m.build || '') + '</span><span class="mc">' + sevChips(m.counts) + '</span></div>').join('') + '</div>';
+}
+function teamConflicts(d, title) {
+  const cs = d.conflicts || [];
+  let h = '<div class="ph">' + esc(title) + '</div>';
+  if (!cs.length) return h + '<div class="p t-ok">Конфликтов нет ✓</div>';
+  for (let s = 1; s <= 4; s++) {
+    const g = cs.filter(c => c.sev === s);
+    if (!g.length) continue;
+    h += '<div class="cgrp ' + tc(SEVS[s][0]) + '"><h4>' + esc(SEVS[s][1]) + '<em>' + g.length + '</em></h4>' + g.map(c => '<div class="citem"><div class="r1"><b class="t-text">' + esc(c.mod) + '</b><span class="badge">' + esc(c.kind) + '</span>' + (c.files ? '<span class="t-dim sm-t">' + c.files + ' файл.</span>' : '') + '<span class="grow"></span><span class="fx t-muted">' + esc(c.fixText || '') + '</span></div>' +
+      (c.example ? '<div class="mono t-muted ex">' + esc(c.example) + '</div>' : '') + '</div>').join('') + '</div>';
+  }
+  if (d.conflictTotal > cs.length) h += '<div class="t-dim sm-t">…и ещё ' + (d.conflictTotal - cs.length) + '</div>';
+  return h;
+}
+const nickRow = d => '<div class="row"><span class="t-muted">Твой ник</span><b class="t-text grow">' + esc(d.nick) + '</b>' + btn('E', 'Изменить ник', { sm: true }) + '</div>';
+function teamPage(p) {
+  const d = p.data || {}, m = d.mode;
+  if (m === 'loading') return '<div class="stack">' + panel('', '<div class="jt">' + tf(26, 'fast sm') + '<span>Подключаюсь к лаунчеру…</span></div>') + '</div>';
+  if (m === 'offline') return '<div class="stack">' + callout('warn', '<p>' + esc(d.why) + '</p><p class="t-muted">Команда работает через сетевой процесс лаунчера. Он запускается сам, когда игра установлена.</p>', 'Лаунчер недоступен', 'big') + '</div>';
+  let h = '<div class="stack">';
+  if (m === 'hostNoTeam') h += callout('accent', '<p>Создай команду — друзья смогут вступить по коду приглашения и ты увидишь, чем их моды отличаются от твоей сборки.</p>', 'Команды пока нет', 'big') + panel('', nickRow(d));
+  else if (m === 'host') {
+    const codes = d.codes || [];
+    h += panel('Команда', '<div class="row wrap"><h2 class="tname grow">' + esc(d.team) + '</h2>' + btn('R', 'Переименовать', { sm: true }) + btn('X', 'Распустить', { sm: true, danger: true }) + '</div>' +
+      '<div class="ph mt2">Код приглашения</div>' + (codes.length ? '<div class="invite"><span class="code mono">' + esc(codes[0]) + '</span><span class="cp" data-act="copy" data-v="' + esc(codes[0]) + '" title="Скопировать">' + ICONS.copy + '</span></div>' : '<div class="t-warn">Не вижу ни одного сетевого адреса — запусти Radmin VPN.</div>') +
+      '<div class="t-muted sm-t" style="margin-top:8px">Друзья вводят этот код у себя в «Команде». Нужен Radmin VPN.</div>' + (codes.length > 1 ? '<div class="sm-t t-dim mt">Другие адреса: ' + codes.slice(1).map(c => '<span class="mono">' + esc(c) + '</span>').join(', ') + '</div>' : '') + '<div class="mt">' + nickRow(d) + '</div>');
+    h += panel('Участники (' + (d.members || []).length + ')', teamMembers(d, p));
+    if ((d.members || []).length) h += panel('', teamConflicts(d, 'Конфликты: ' + (d.owner || '')));
+  } else if (m === 'friendNone') {
+    const st = (d.me || {}).state;
+    h += callout(st === 'rejected' ? 'warn' : 'accent', '<p>' + (st === 'rejected' ? 'Хост отклонил заявку' : (st === 'noteam' ? 'У хоста нет команды — попроси его создать' : 'Введи код приглашения — Radmin-адрес хоста, и он увидит твою заявку.')) + '</p>', st === 'rejected' || st === 'noteam' ? '' : 'Ты пока не в команде', 'big') + panel('', nickRow(d));
+  } else if (m === 'friendWait') h += panel('', '<div class="jt">' + tf(26, 'fast sm') + '<span>Ждём, пока хост примет заявку</span></div><div class="t-muted sm-t mt">Хост: <span class="mono">' + esc((d.me || {}).host) + '</span></div><div class="mt">' + nickRow(d) + '</div>');
+  else if (m === 'friendLost') h += callout('warn', '<p>Хост недоступен — проверь, что у обоих запущен Radmin VPN.</p>', '', 'big') + panel('Radmin VPN', '<div class="row">' + (S.app.radmin ? radminRow(S.app.radmin) : '') + btn('W', 'Radmin', { sm: true }) + '</div>') + panel('', nickRow(d));
+  else if (m === 'friendMember') {
+    const me = d.me || {}, u = d.update || {};
+    h += panel('Команда «' + esc(d.team) + '»', '<div class="t-muted">хост <b class="t-text">' + esc(me.hostNick || '') + '</b></div>' + teamMembers(d, p) + '<div class="mt">' + nickRow(d) + '</div>');
+    if (u.state === 'running') h += panel('Обновление с хоста', '<div class="barline">' + bar(u.frac) + '<span class="pct">' + Math.round(u.frac * 100) + '%</span></div><div class="jl">' + esc(u.text) + '</div>');
+    else if (u.state === 'error') h += callout('bad', '<p>' + esc(u.text) + '</p>', 'Обновление не вышло', 'big');
+    h += panel('', me.checking ? '<div class="jt">' + tf(22, 'fast sm') + '<span>Проверяю моды…</span></div>' : (me.reported ? teamConflicts(d, 'Твои моды и сборка хоста') : '<div class="t-muted">Моды ещё не проверены</div>'));
+  }
+  return h + '</div>';
+}
+function achPage(p) {
+  const d = p.data || {};
+  if (d.mode === 'loading') return '<div class="stack">' + panel('', '<div class="jt">' + tf(26, 'fast sm') + '<span>Подключаюсь к лаунчеру…</span></div>') + '</div>';
+  if (d.mode === 'offline') return '<div class="stack">' + callout('warn', '<p>' + esc(d.why) + '</p>', 'Лаунчер недоступен', 'big') + '</div>';
+  let h = '<div class="stack">' + panel('', '<div class="row"><h2 class="grow">Открыто ' + d.done + ' из ' + d.total + '</h2></div><div class="barline mt">' + bar(d.total ? d.done / d.total : 0, 'big') + '</div>');
+  (d.groups || []).forEach(g => {
+    const its = (d.items || []).filter(i => i.group === g.id);
+    h += panel(esc(g.title) + '<span class="grow"></span><span class="t-dim">' + g.done + ' / ' + g.total + '</span>', '<div class="barline" style="margin-bottom:12px">' + bar(g.total ? g.done / g.total : 0, 'mini') + '</div><div class="agrid">' + its.map(i => {
+      const hid = i.secret && !i.unlocked;
+      return '<div class="acard' + (i.unlocked ? ' on' : ' off') + '"><div class="at2">' + esc(hid ? '???' : i.title) + '</div><div class="ad2">' + esc(hid ? 'Секретное достижение — откроется само' : i.desc) + '</div>' +
+        (!hid && i.goal > 1 ? '<div class="barline">' + bar(i.value / i.goal, 'mini') + '<span class="pct sm-t">' + Math.round(i.value) + '/' + Math.round(i.goal) + '</span></div>' : '') + (i.unlocked ? '<div class="aw t-ok">открыто ' + esc(i.when) + '</div>' : '') + '</div>';
+    }).join('') + '</div>');
+  });
+  return h + '<div class="areset">' + btn('Del', 'Сбросить прогресс', { sm: true, danger: true }) + '</div></div>';
+}
 function gammaBlock(g, head, same) {
   const names = (g.diff || []).join(', ');
   const ex = g.canUpdate
@@ -425,18 +621,24 @@ function render(s) {
   else if (s.job) { title = 'Ждём'; sub = ''; body = renderJob(s); keys = [{ k: 'Esc', label: 'Отмена' }]; }
   else if (s.page) {
     const p = s.page; title = p.title; sub = p.sub || '';
-    body = (KINDS[p.kind] || generic)(p); keys = pageModal(s) ? [] : (p.keys || []).filter(x => (INLINE[p.kind] || []).indexOf(x.k) < 0); fit = p.kind === 'keys';
+    body = (KINDS[p.kind] || generic)(p); keys = pageModal(s) ? [] : (p.keys || []).filter(x => (INLINE[p.kind] || []).indexOf(x.k) < 0); fit = p.kind === 'keys' || (p.kind === 'logs' && !!(p.data && p.data.view));
   } else { title = 'Главная'; sub = 'Что делаем?'; body = renderHome(s); keys = [{ k: 'Esc', label: 'Выход' }]; }
 
   const b = (s.hub && s.hub.status && s.hub.status.build) || a.build;
   let chipsH = '';
   if (a.root) chipsH += '<span class="chip" title="' + esc(a.root) + '"><b>Папка</b>' + esc(a.root) + '</span>';
   if (b) chipsH += '<span class="chip t-ok"><b>Сборка</b>' + esc(String(b.id).slice(0, 8)) + ' ✓</span>';
+  if (s.page && s.page.data && s.page.data.profile && /^addMod/.test(s.page.kind)) chipsH += '<span class="chip"><b>Профиль</b>«' + esc(s.page.data.profile) + '»</span>';
   setHtml($('#top'), '<div class="tt"><h1>' + esc(title) + '</h1><div class="sub">' + esc(sub) + '</div></div><div class="chips">' + chipsH + '</div>');
   setHtml($('#banner'), s.banner ? '<div style="padding:18px 28px 0"><div class="banner ' + tc(s.banner.tone) + '"><span class="bt">' + ft(s.banner.text) + '</span>' + (s.banner.menu != null ? '<button class="btn sm primary" data-act="menu" data-i="' + s.banner.menu + '">' + esc(s.banner.label) + '</button>' : (s.banner.key ? btn(s.banner.key, s.banner.label, { sm: true, primary: true }) : '')) + '</div></div>' : '');
   const c = $('#content');
   c.classList.toggle('fit', fit);
+  const pre0 = $('#logpre'), lgl0 = $('.lglist', c);
+  const keepPre = pre0 ? { name: pre0.dataset.name, top: pre0.scrollTop, stick: pre0.scrollHeight - pre0.scrollTop - pre0.clientHeight < 28 } : null, keepList = lgl0 ? lgl0.scrollTop : 0;
   if (setHtml(c, body)) {
+    const pre1 = $('#logpre'), lgl1 = $('.lglist', c);
+    if (lgl1) lgl1.scrollTop = keepList;
+    if (pre1) pre1.scrollTop = (!keepPre || keepPre.name !== pre1.dataset.name || keepPre.stick) ? pre1.scrollHeight : keepPre.top;   // sticks to the bottom unless the user scrolled up
     const sel = c.querySelector('.sel, .row.sel');
     const key = s.screen + (s.page ? s.page.kind : '') + (s.page ? (s.page.sel != null ? s.page.sel : (s.page.data && s.page.data.sel)) : '');
     if (sel && key !== lastSelKey && s.page) sel.scrollIntoView({ block: 'nearest' });
@@ -481,6 +683,7 @@ document.addEventListener('click', e => {
   if (act === 'key') bridge.send(el.dataset.nav ? { a: 'key', k: el.dataset.k, shift: false, nav: true } : { a: 'key', k: el.dataset.k, shift: false });
   else if (act === 'menu') bridge.send({ a: 'menu', i });
   else if (act === 'select') bridge.send({ a: 'select', i });
+  else if (act === 'selenter') { bridge.send({ a: 'select', i }); bridge.send({ a: 'key', k: 'Enter', shift: false }); }
   else if (act === 'selkey') { bridge.send({ a: 'select', i }); bridge.send({ a: 'key', k: el.dataset.k, shift: false }); }
   else if (act === 'edit') bridge.send({ a: 'edit', text: $('#editin') ? $('#editin').value : '' });
   else if (act === 'editCancel') bridge.send({ a: 'editCancel' });
@@ -508,6 +711,10 @@ document.addEventListener('keydown', e => {
   if (!k) { const m = /^Key([A-Z])$/.exec(e.code) || /^(?:Digit|Numpad)(\d)$/.exec(e.code); if (m) k = m[1]; }
   if (!k) return;
   e.preventDefault();
+  if (S.page && S.page.kind === 'shots' && S.page.data && (S.page.data.files || []).length) {   // the grid: arrows move by one picture, up / down by a row
+    if (k === 'Left') k = 'Up'; else if (k === 'Right') k = 'Down';
+    else if (k === 'Up' || k === 'Down') { const g = $('.sgrid'), n = g ? getComputedStyle(g).gridTemplateColumns.split(' ').length : 1; for (let i = 1; i < n; i++) bridge.send({ a: 'key', k, shift: false }); }
+  }
   bridge.send({ a: 'key', k, shift: e.shiftKey });
 });
 window.addEventListener('load', () => bridge.send({ a: 'ready' }));

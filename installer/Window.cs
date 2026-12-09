@@ -32,9 +32,7 @@ namespace GammaCoop
             code = 0; why = "";
             string wvDir = Path.Combine(appDir, "webview2"), uiDir = Path.Combine(appDir, "ui");
             if (!File.Exists(Path.Combine(uiDir, "index.html"))) { why = "нет папки ui\\index.html"; return false; }
-            bool first = true;
-            try { singleInstance = new Mutex(true, @"Global\GammaCoopInstaller", out first); }
-            catch (Exception) { first = true; }
+            bool first = TakeInstanceLock();
             if (!first)
             {
                 Log("Второй запуск: установщик уже запущен");
@@ -79,6 +77,7 @@ namespace GammaCoop
             public List<string> Smoke;
             public double SmokeWait, SmokeStart;
             public bool ShotBusy;
+            public string ShotsDir;   // folder the screenshots host name (shots.gammacoop.example) serves now
             public string Fail;
             public Exception Fatal;
         }
@@ -89,7 +88,7 @@ namespace GammaCoop
             try { SWF.Application.EnableVisualStyles(); SWF.Application.SetCompatibleTextRenderingDefault(false); } catch (Exception) { }
             WinState st = new WinState();
             st.Dev = Environment.GetEnvironmentVariable("GAMMA_COOP_DEV") == "1";
-            string sm = Environment.GetEnvironmentVariable("GC_SMOKE");
+            string sm = Environment.GetEnvironmentVariable(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GC_MOVE")) ? "GC_SMOKE" : "GC_SMOKE_MOVE");   // a window that runs a move has its own script
             if (!string.IsNullOrEmpty(sm)) st.Smoke = new List<string>(sm.Split(';'));
             string smokeDir = Environment.GetEnvironmentVariable("GC_SMOKE_DIR");
             try
@@ -133,6 +132,10 @@ namespace GammaCoop
                     se.AreDefaultContextMenusEnabled = st.Dev;
                     se.AreBrowserAcceleratorKeysEnabled = st.Dev;
                     se.IsStatusBarEnabled = false;
+                    // the pictures of the screenshots page: https://shots.gammacoop.example/<file name> is answered from the current screenshots folder
+                    // (a folder mapping set after the page is up did not take effect, so the requests are answered here)
+                    core.AddWebResourceRequestedFilter("https://shots.gammacoop.example/*", CoreWebView2WebResourceContext.All);
+                    core.WebResourceRequested += delegate (object s5, CoreWebView2WebResourceRequestedEventArgs e5) { ShotRequest(core, st, e5); };
                     core.NewWindowRequested += delegate (object s1, CoreWebView2NewWindowRequestedEventArgs e1) { e1.Handled = true; };
                     core.NavigationStarting += delegate (object s2, CoreWebView2NavigationStartingEventArgs e2) { if (!e2.Uri.StartsWith("https://gammacoop.example/")) e2.Cancel = true; };
                     core.WebMessageReceived += delegate (object s3, CoreWebView2WebMessageReceivedEventArgs e3)
@@ -148,7 +151,8 @@ namespace GammaCoop
                     // startup flow of the console UI (only now: if the page cannot start, the console UI does it itself)
                     StartAll();
                     HubInit();
-                    if (CheckPendingUpdate()) { if (loadFile != null) Log("Сборка из лаунчера отложена: сначала незаконченное обновление"); }
+                    if (MoveStartup()) { }   // a move handed over to this process / an unfinished one
+                    else if (CheckPendingUpdate()) { if (loadFile != null) Log("Сборка из лаунчера отложена: сначала незаконченное обновление"); }
                     else if (loadFile != null) { Log("Сборка из лаунчера: " + loadFile); StartLoad(loadFile, loadRoot); }
                     Log("Сон ПК запрещён, окно запущено");
                 };
@@ -157,6 +161,7 @@ namespace GammaCoop
                 f.FormClosing += delegate (object s4, SWF.FormClosingEventArgs e4)
                 {
                     if (st.Closing || st.Fail != null || quit) return;
+                    if (movingNow && SWF.MessageBox.Show(f, "Переезд игры ещё идёт. Если закрыть окно сейчас, он остановится; при следующем запуске установщик предложит его закончить. Закрыть?", "G.A.M.M.A. Coop", SWF.MessageBoxButtons.YesNo, SWF.MessageBoxIcon.Question) != SWF.DialogResult.Yes) { e4.Cancel = true; return; }
                     Engine g = eng;
                     if (g != null && (g.Phase == Phase.Running || g.Phase == Phase.Paused || g.Phase == Phase.RateLimit))
                     {
@@ -195,6 +200,7 @@ namespace GammaCoop
             finally
             {
                 try { if (eng != null) eng.Shutdown(); } catch (Exception) { }
+                Mover.Abort();
                 SetThreadExecutionState(ES_CONTINUOUS);
                 try { f.Dispose(); } catch (Exception) { }
                 if (st.Fail == null) Log("Выход, сон ПК снова разрешён");
@@ -225,11 +231,31 @@ namespace GammaCoop
             if (screen == 2 && eng != null) TickInstall();
             if (quit) { st.Closing = true; f.Close(); return; }
             if (!st.Ready || st.View == null || st.View.CoreWebView2 == null) return;
+            if (pg != null && pg.Kind == "shots" && pg.Data != null) st.ShotsDir = pg.Data["dir"] as string;   // the folder the screenshots host name serves (see ShotRequest)
+            else if (movingNow) st.ShotsDir = null;                                                           // nothing of ours may keep a file of the moving folder open
             string json = SnapshotJson();
             if (json != st.LastJson && (acted || nowT - st.LastPost >= 0.1))
             {
                 st.View.CoreWebView2.PostWebMessageAsJson(json);
                 st.LastJson = json; st.LastPost = nowT;
+            }
+        }
+
+        void ShotRequest(CoreWebView2 core, WinState st, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            try
+            {
+                string name = Uri.UnescapeDataString(new Uri(e.Request.Uri).AbsolutePath.TrimStart('/'));
+                string ext = Path.GetExtension(name).ToLowerInvariant();
+                string mime = ext == ".png" ? "image/png" : (ext == ".jpg" || ext == ".jpeg" ? "image/jpeg" : (ext == ".bmp" ? "image/bmp" : null));
+                string file = name.Length > 0 && name.IndexOfAny(new char[] { '\\', '/', ':' }) < 0 && st.ShotsDir != null ? Path.Combine(st.ShotsDir, name) : null;
+                if (mime == null || file == null || !File.Exists(file)) { e.Response = core.Environment.CreateWebResourceResponse(null, 404, "Not Found", ""); return; }
+                e.Response = core.Environment.CreateWebResourceResponse(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), 200, "OK", "Content-Type: " + mime);
+            }
+            catch (Exception ex)
+            {
+                Log("Скриншоты: картинка не открылась: " + ex.Message);
+                try { e.Response = core.Environment.CreateWebResourceResponse(null, 500, "Error", ""); } catch (Exception) { }
             }
         }
 
@@ -339,11 +365,11 @@ namespace GammaCoop
                     if (dlg.ShowDialog(f) == SWF.DialogResult.OK) path = dlg.SelectedPath.TrimEnd('\\');
                 }
             }
-            else if (kind == "zip" || kind == "txt")
+            else if (kind == "zip" || kind == "txt" || kind == "archive")
             {
                 using (SWF.OpenFileDialog dlg = new SWF.OpenFileDialog())
                 {
-                    dlg.Filter = kind == "zip" ? "Сборка G.A.M.M.A. Coop|GAMMA_Coop_*.zip;*.zip|Все файлы|*.*" : "Отчёт друга|GAMMA_Coop_report_*.txt;*.txt|Все файлы|*.*";
+                    dlg.Filter = kind == "zip" ? "Сборка G.A.M.M.A. Coop|GAMMA_Coop_*.zip;*.zip|Все файлы|*.*" : (kind == "archive" ? "Архив мода|*.zip;*.7z;*.rar|Все файлы|*.*" : "Отчёт друга|GAMMA_Coop_report_*.txt;*.txt|Все файлы|*.*");
                     dlg.CheckFileExists = true;
                     if (dlg.ShowDialog(f) == SWF.DialogResult.OK) path = dlg.FileName;
                 }
@@ -356,7 +382,7 @@ namespace GammaCoop
         void SmokeStep(WinState st, SWF.Form f, double now, string dir)
         {
             if (st.SmokeStart == 0) st.SmokeStart = now;
-            if (now - st.SmokeStart > 120) { Log("SMOKE: таймаут"); st.Closing = true; f.Close(); return; }
+            if (now - st.SmokeStart > 180) { Log("SMOKE: таймаут"); st.Closing = true; f.Close(); return; }
             if (st.ShotBusy || now < st.SmokeWait || st.Actions.Count > 0) return;
             if (st.Smoke.Count == 0) { Log("SMOKE: конец сценария"); st.Closing = true; f.Close(); return; }
             string step = st.Smoke[0];
@@ -372,6 +398,13 @@ namespace GammaCoop
             {
                 lock (lk) { foreach (Check ck in checks) { if (ck.Id == "moddb") continue; ck.Status = "ok"; ck.Text = ck.Label; } }
                 freeGb = 812; diskType = "SSD"; ghSpeed = 21.4; mirSpeed = 18.9;
+            }
+            else if (op == "until")   // wait for a state (a text of BriefState), up to a minute and a half
+            {
+                if (BriefState().Contains(arg) || now - st.SmokeStart > 100) { Log("SMOKE until " + arg + ": " + (BriefState().Contains(arg) ? "OK" : "таймаут") + "  [" + BriefState() + "]"); return; }
+                st.Smoke.Insert(0, step);
+                st.SmokeWait = now + 0.3;
+                return;
             }
             else if (op == "dump") { Log("SMOKE state: " + BriefState()); st.SmokeWait = now + 0.1; return; }
             else if (op == "expect") { string b = BriefState(); Log("SMOKE expect " + arg + ": " + (b.Contains(arg) ? "OK" : "FAIL") + "  [" + b + "]"); return; }
