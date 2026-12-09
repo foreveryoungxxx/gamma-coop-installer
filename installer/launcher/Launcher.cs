@@ -724,6 +724,7 @@ static class Launcher
         if (args.Length > 1 && args[0] == "--teamtest") return TeamTest.Run(args[1]);
         if (args.Length > 1 && args[0] == "--achtest") return Achievements.Test(args[1], args.Length > 2 ? args[2] : null);
         if (args.Length > 1 && args[0] == "--launchtest") return StartPlan.Test(args[1]);
+        if (args.Length > 1 && args[0] == "--savetest") return SaveBackup.Test(args[1]);
         try
         {
             root = Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath));
@@ -814,6 +815,7 @@ static class Launcher
                 if (!GameRunning()) CollectCrashes("start");
                 gameNow = GameRunning();
                 if (!MoRunning()) StartMo(mo, gammaDir);
+                SaveBackup.Start(root, Log);   // background thread: the game start does not wait for it
             }
             finally { ClearStarting(); }
             StartDotifyBridge();
@@ -2242,5 +2244,237 @@ static class StartPlan
         catch (Exception e) { res = "LAUNCHTEST FAIL: " + e.Message; }
         try { Directory.CreateDirectory(dir); File.WriteAllText(Path.Combine(dir, "launchtest_result.txt"), res + "\r\n", new UTF8Encoding(false)); } catch (Exception) { }
         return res == "LAUNCHTEST OK" ? 0 : 1;
+    }
+}
+
+// GAMMA Coop launcher: automatic backup of the game saves. Background thread started by Launcher.Run right after StartMo;
+// test = `GAMMA Coop.exe --savetest <dir>`. Target: <root>\GAMMA Coop\saves_auto\saves_<yyyyMMdd-HHmmss>.zip (newest `saveBackups` kept, launcher.json, default 5, 0 = off).
+
+static class SaveBackup
+{
+    static readonly Regex OurZip = new Regex(@"^saves_\d{8}-\d{6}\.zip$", RegexOptions.IgnoreCase);
+
+    static string Dir(string root) { return Path.Combine(root, @"GAMMA Coop\saves_auto"); }
+
+    // launcher.json "saveBackups": int, default 5, 0 = off (read-only here, nothing is written back)
+    public static int Keep(string root)
+    {
+        try
+        {
+            string f = Path.Combine(root, @"GAMMA Coop\launcher.json");
+            if (!File.Exists(f)) return 5;
+            Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(f, Encoding.UTF8)) as Dictionary<string, object>;
+            object o;
+            if (d != null && d.TryGetValue("saveBackups", out o) && o != null)
+            {
+                int n;
+                if (int.TryParse(Convert.ToString(o, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) return Math.Max(0, Math.Min(n, 100));
+            }
+        }
+        catch (Exception) { }
+        return 5;
+    }
+
+    public static void Start(string root, Action<string> log)
+    {
+        Thread t = new Thread(delegate ()
+        {
+            try { Run(root, Keep(root), DateTime.Now, log); }
+            catch (Exception e) { log("saves backup: " + e.Message); }
+        });
+        t.IsBackground = true;
+        t.Priority = ThreadPriority.BelowNormal;
+        t.Name = "SaveBackup";
+        t.Start();
+    }
+
+    static bool Wanted(string name)
+    {
+        string n = name.ToLowerInvariant();
+        return n.EndsWith(".scop") || n.EndsWith(".scoc") || n.EndsWith(".dds") || n.EndsWith(".xrr_peers")
+            || (n.StartsWith("gc_stats") && n.EndsWith(".json"));
+    }
+
+    // the saves of both folders; on the same name the newer file wins (the rule of Achievements.GameStatsFile)
+    static Dictionary<string, FileInfo> Collect(string root)
+    {
+        Dictionary<string, FileInfo> r = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (string d in new string[] { Path.Combine(root, @"ANOMALY\appdata\savedgames"), Path.Combine(root, @"GAMMA\overwrite\appdata\savedgames") })
+        {
+            try
+            {
+                if (!Directory.Exists(d)) continue;
+                foreach (string f in Directory.GetFiles(d))
+                {
+                    string name = Path.GetFileName(f);
+                    if (!Wanted(name)) continue;
+                    FileInfo fi = new FileInfo(f);
+                    FileInfo old;
+                    if (!r.TryGetValue(name, out old) || fi.LastWriteTimeUtc > old.LastWriteTimeUtc) r[name] = fi;
+                }
+            }
+            catch (Exception) { }
+        }
+        return r;
+    }
+
+    // returns the new zip, or null (off / nothing to save / nothing changed since the last backup)
+    public static string Run(string root, int keep, DateTime now, Action<string> log)
+    {
+        if (keep <= 0) return null;
+        Dictionary<string, FileInfo> files = Collect(root);
+        if (files.Count == 0) return null;
+        long newest = 0;
+        foreach (FileInfo fi in files.Values) newest = Math.Max(newest, fi.LastWriteTimeUtc.Ticks);
+        string stamp = newest + "\n" + files.Count;
+        string dir = Dir(root), last = Path.Combine(dir, "last.txt");
+        Directory.CreateDirectory(dir);
+        try { if (File.Exists(last) && File.ReadAllText(last, Encoding.UTF8).Replace("\r", "").Trim() == stamp) return null; }
+        catch (Exception) { }
+
+        string zip = Path.Combine(dir, "saves_" + now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".zip"), tmp = zip + ".tmp";
+        int done = 0, skipped = 0;
+        long bytes = 0;
+        try
+        {
+            using (FileStream zs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (ZipArchive za = new ZipArchive(zs, ZipArchiveMode.Create))
+            {
+                foreach (KeyValuePair<string, FileInfo> kv in files)
+                {
+                    try
+                    {
+                        MemoryStream buf = new MemoryStream();   // read first: a file that fails to read must not leave a half entry in the zip
+                        using (FileStream src = new FileStream(kv.Value.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) src.CopyTo(buf);
+                        buf.Position = 0;
+                        ZipArchiveEntry e = za.CreateEntry(kv.Key, CompressionLevel.Fastest);
+                        using (Stream o = e.Open()) buf.CopyTo(o);
+                        bytes += buf.Length;
+                        done++;
+                    }
+                    catch (Exception ex)
+                    {
+                        skipped++;
+                        log("saves backup: skipped " + kv.Key + ": " + ex.Message);
+                    }
+                }
+            }
+            if (done == 0) { File.Delete(tmp); return null; }
+            if (File.Exists(zip)) File.Delete(zip);
+            File.Move(tmp, zip);
+        }
+        catch (Exception)
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
+            throw;
+        }
+        File.WriteAllText(last, stamp, new UTF8Encoding(false));
+        log("saves backup: " + Path.GetFileName(zip) + ", " + done + " files, " + (bytes / 1048576) + " MB" + (skipped > 0 ? ", skipped " + skipped : ""));
+        Rotate(dir, keep, log);
+        return zip;
+    }
+
+    static void Rotate(string dir, int keep, Action<string> log)
+    {
+        try
+        {
+            List<string> z = new List<string>();
+            foreach (string f in Directory.GetFiles(dir, "saves_*.zip")) if (OurZip.IsMatch(Path.GetFileName(f))) z.Add(f);
+            z.Sort(StringComparer.OrdinalIgnoreCase);   // the timestamp in the name sorts by age
+            for (int i = 0; i < z.Count - keep; i++)
+            {
+                try { File.Delete(z[i]); } catch (Exception e) { log("saves backup: cannot delete " + Path.GetFileName(z[i]) + ": " + e.Message); }
+            }
+        }
+        catch (Exception) { }
+    }
+
+    // ---------- test: GAMMA Coop.exe --savetest <dir> ----------
+
+    static void Chk(bool ok, string what) { if (!ok) throw new Exception(what); }
+
+    static List<string> Names(string zip)
+    {
+        List<string> n = new List<string>();
+        using (ZipArchive za = new ZipArchive(File.OpenRead(zip))) foreach (ZipArchiveEntry e in za.Entries) n.Add(e.FullName);
+        n.Sort(StringComparer.Ordinal);
+        return n;
+    }
+
+    static string ReadEntry(string zip, string name)
+    {
+        using (ZipArchive za = new ZipArchive(File.OpenRead(zip)))
+        using (StreamReader r = new StreamReader(za.GetEntry(name).Open(), Encoding.UTF8)) return r.ReadToEnd();
+    }
+
+    public static int Test(string dir)
+    {
+        string res;
+        List<string> lines = new List<string>();
+        Action<string> log = delegate (string s) { lines.Add(s); };
+        try
+        {
+            dir = Path.GetFullPath(dir);
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            string root = Path.Combine(dir, "root");
+            string sg = Path.Combine(root, @"ANOMALY\appdata\savedgames"), ov = Path.Combine(root, @"GAMMA\overwrite\appdata\savedgames");
+            Directory.CreateDirectory(sg); Directory.CreateDirectory(ov);
+            UTF8Encoding u = new UTF8Encoding(false);
+            string[] good = { "a.scop", "a.scoc", "a.dds", "a.xrr_peers", "gc_stats.json", "gc_stats_state.json" };
+            foreach (string n in good) File.WriteAllText(Path.Combine(sg, n), "v1 " + n, u);
+            File.WriteAllText(Path.Combine(sg, "notes.txt"), "x", u);
+            File.WriteAllText(Path.Combine(sg, "gc_notify.json"), "{}", u);
+            File.WriteAllText(Path.Combine(sg, "a.scop.tmp"), "x", u);
+            string auto = Path.Combine(root, @"GAMMA Coop\saves_auto");
+            DateTime t0 = new DateTime(2026, 12, 10, 12, 0, 0);
+
+            // 1. first backup: only the wanted files, newer copy from the overwrite folder wins
+            File.SetLastWriteTimeUtc(Path.Combine(sg, "a.scop"), DateTime.UtcNow.AddMinutes(-10));
+            File.WriteAllText(Path.Combine(ov, "a.scop"), "overwrite a.scop", u);
+            File.WriteAllText(Path.Combine(ov, "b.scop"), "only overwrite", u);
+            string z1 = Run(root, 5, t0, log);
+            Chk(z1 != null && File.Exists(z1) && Path.GetFileName(z1) == "saves_20261210-120000.zip", "first backup not made");
+            string[] want = { "a.dds", "a.scoc", "a.scop", "a.xrr_peers", "b.scop", "gc_stats.json", "gc_stats_state.json" };
+            Chk(string.Join(",", Names(z1).ToArray()) == string.Join(",", want), "zip contents: " + string.Join(",", Names(z1).ToArray()));
+            Chk(ReadEntry(z1, "a.scop") == "overwrite a.scop" && ReadEntry(z1, "a.dds") == "v1 a.dds", "zip entry contents");
+            Chk(!File.Exists(z1 + ".tmp"), ".tmp left");
+
+            // 2. nothing changed: no second zip
+            Chk(Run(root, 5, t0.AddMinutes(1), log) == null && Directory.GetFiles(auto, "saves_*.zip").Length == 1, "a backup without changes");
+
+            // 3. 7 runs with changes keep 5 (and only our names are touched)
+            File.WriteAllText(Path.Combine(auto, "saves_manual.zip"), "mine", u);
+            File.WriteAllText(Path.Combine(auto, "other.zip"), "mine", u);
+            for (int i = 1; i <= 7; i++)
+            {
+                File.WriteAllText(Path.Combine(sg, "a.scoc"), "change " + i, u);
+                File.SetLastWriteTimeUtc(Path.Combine(sg, "a.scoc"), DateTime.UtcNow.AddSeconds(i));
+                Chk(Run(root, 5, t0.AddMinutes(10 + i), log) != null, "no backup on change " + i);
+            }
+            string[] zs = Directory.GetFiles(auto, "saves_2*.zip");
+            Chk(zs.Length == 5, "kept " + zs.Length + " zips instead of 5");
+            Array.Sort(zs, StringComparer.Ordinal);
+            Chk(Path.GetFileName(zs[4]) == "saves_20261210-121700.zip" && Path.GetFileName(zs[0]) == "saves_20261210-121300.zip", "wrong zips kept: " + Path.GetFileName(zs[0]));
+            Chk(File.Exists(Path.Combine(auto, "saves_manual.zip")) && File.Exists(Path.Combine(auto, "other.zip")), "a foreign zip was deleted");
+            Chk(ReadEntry(zs[4], "a.scoc") == "change 7", "newest zip content");
+            Chk(Run(root, 0, t0.AddHours(5), log) == null, "keep 0 is not off");
+
+            // 4. a locked file is skipped, the backup still works
+            File.WriteAllText(Path.Combine(sg, "a.scoc"), "change 8", u);
+            File.SetLastWriteTimeUtc(Path.Combine(sg, "a.scoc"), DateTime.UtcNow.AddSeconds(30));
+            string z8;
+            using (new FileStream(Path.Combine(sg, "a.dds"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                z8 = Run(root, 5, t0.AddHours(1), log);
+            Chk(z8 != null, "no backup with a locked file");
+            List<string> n8 = Names(z8);
+            Chk(!n8.Contains("a.dds") && n8.Contains("a.scoc") && n8.Contains("a.scop") && ReadEntry(z8, "a.scoc") == "change 8", "locked file handling: " + string.Join(",", n8.ToArray()));
+            Chk(lines.Exists(delegate (string l) { return l.Contains("skipped a.dds"); }), "the skipped file was not logged");
+            lines.Add("zips: " + string.Join(",", Array.ConvertAll(Directory.GetFiles(auto), new Converter<string, string>(Path.GetFileName))));
+            res = "SAVETEST OK";
+        }
+        catch (Exception e) { res = "SAVETEST FAIL: " + e.Message; }
+        try { File.WriteAllText(Path.Combine(dir, "savetest_result.txt"), res + "\r\n" + string.Join("\r\n", lines.ToArray()) + "\r\n", new UTF8Encoding(false)); }
+        catch (Exception) { }
+        return res == "SAVETEST OK" ? 0 : 1;
     }
 }

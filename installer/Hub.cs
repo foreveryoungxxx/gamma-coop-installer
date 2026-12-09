@@ -74,6 +74,8 @@ namespace GammaCoop
         Func<string, bool> hEditOk;
         string hRoot, loadFile, loadRoot;
         bool loadAuto, hAuto;          // load_request.txt had "auto": apply a new build without asking, then start the launcher
+        bool hAutoStay;                // a friend's «Обновиться от хоста»: the same auto apply, but afterwards the window stays (the game starts with [F5])
+        Func<string, bool> autoLaunchHook;   // tests: instead of starting the launcher
         string hBaseHint = "";         // [2] diff screen: where the GAMMA base will come from (computed with the diff)
         PackInfo hPack;
         PackPlan hPlan;
@@ -153,13 +155,11 @@ namespace GammaCoop
             }
             if (hAuto && eng != null && eng.Load)
             {
-                if (eng.Phase == Phase.Failed) hAuto = false;
+                if (eng.Phase == Phase.Failed) { hAuto = false; hAutoStay = false; }
                 else if (eng.Phase == Phase.Done)
                 {
                     hAuto = false;
-                    IntegrityResult cr = eng.CheckRes;
-                    if (cr == null || cr.Ok) { Log("Автозагрузка: сборка применена, запускаю лаунчер"); StartLauncherAndQuit(hRoot); }
-                    else Log("Автозагрузка: проверка целостности нашла проблемы — остаюсь в установщике");
+                    AutoLoadDone(eng.CheckRes);
                 }
             }
             SyncResult sr = syncRes;
@@ -171,6 +171,16 @@ namespace GammaCoop
                 double now = clock.Elapsed.TotalSeconds;
                 if (now >= p.NextPoll) { p.NextPoll = now + 2; p.Poll(); }
             }
+        }
+
+        // the automatic load is applied: the launcher's request starts the launcher and leaves, a friend's update from the host stays in the window
+        void AutoLoadDone(IntegrityResult cr)
+        {
+            bool stay = hAutoStay;
+            hAutoStay = false;
+            if (stay) { Log("Автозагрузка (от хоста): сборка применена, остаюсь в установщике"); return; }
+            if (cr == null || cr.Ok) { Log("Автозагрузка: сборка применена, запускаю лаунчер"); StartLauncherAndQuit(hRoot); }
+            else Log("Автозагрузка: проверка целостности нашла проблемы — остаюсь в установщике");
         }
 
         void HubInit()
@@ -284,7 +294,7 @@ namespace GammaCoop
 
         void HubHome()
         {
-            hAuto = false;
+            hAuto = false; hAutoStay = false;
             if (job != null) job.Cancel = true;
             job = null; jobDone = null; pg = null; hEdit = false; pathRelaxed = false;
             screen = 3;
@@ -778,7 +788,7 @@ namespace GammaCoop
             L(p, "Размер " + Mb(pk.Size) + " МБ · файлов " + files + " · id " + pk.BuildId + (pk.HasFiles ? " · список файлов модов есть ✓" : ""), CMuted);
             LW(p, "Моды (" + pk.Mods.Count + "): " + string.Join(", ", pk.Mods.ToArray()), CText);
             L(p, "", CText);
-            LW(p, "Отправь этот файл друзьям (например через LocalSend). У них: ярлык «GAMMA Coop» с зажатым Shift → [2] Загрузить сборку (или просто запуск ярлыка — он сам предложит обновиться).", CWarn);
+            LW(p, "Отправь этот файл друзьям (например через LocalSend). У них: ярлык «G.A.M.M.A. Coop» с зажатым Shift → [2] Загрузить сборку (или просто запуск ярлыка — он сам предложит обновиться).", CWarn);
             p.Keys = "[Enter] В меню   [S] Отправить через LocalSend   [O] Показать файл в папке" + (!string.IsNullOrEmpty(profile) ? "   [R] Переименовать профиль" : "");
             p.OnEnter = delegate (int i) { HubHome(); };
             string path = pk.Path;
@@ -915,6 +925,7 @@ namespace GammaCoop
         {
             hPreset = file != null;
             hAuto = loadAuto && file != null; loadAuto = false;
+            if (!hAuto) hAutoStay = false;
             PickRoot(rootPreset, delegate (string r)
             {
                 hRoot = r;
@@ -1101,9 +1112,14 @@ namespace GammaCoop
                     hAuto = false;
                     if (!simulate && dd.GammaDiff.Count == 0)
                     {
-                        if (dd.Same) { Log("Автозагрузка: сборка уже применена, запускаю лаунчер"); if (StartLauncherAndQuit(r)) return; }
+                        if (dd.Same)
+                        {
+                            if (hAutoStay) { hAutoStay = false; Log("Автозагрузка (от хоста): сборка уже применена"); ShowHostSame(pi.BuildId, pi.AppVersion); return; }
+                            Log("Автозагрузка: сборка уже применена, запускаю лаунчер"); if (StartLauncherAndQuit(r)) return;
+                        }
                         else { hPack = pi; hPlan = (PackPlan)o[0]; hAuto = true; Log("Автозагрузка: применяю новую сборку без вопросов"); ApplyGate(false); return; }
                     }
+                    hAutoStay = false;
                 }
                 ShowDiff(r, pi, (PackPlan)o[0], dd);
             });
@@ -1112,6 +1128,7 @@ namespace GammaCoop
         // the launcher asked for an automatic load: after it, start GAMMA Coop.exe (not elevated, through explorer) and leave
         bool StartLauncherAndQuit(string r)
         {
+            if (autoLaunchHook != null) return autoLaunchHook(r);
             string exe = Path.Combine(r, "GAMMA Coop.exe");
             try
             {
@@ -1183,7 +1200,7 @@ namespace GammaCoop
                     wprof.Add(Dict("name", n, "play", string.Equals(n, play, StringComparison.OrdinalIgnoreCase), "mo2", string.Equals(n, mo2, StringComparison.OrdinalIgnoreCase),
                         "coop", string.Equals(n, Coop.CoopProfile, StringComparison.OrdinalIgnoreCase)));
                 p.Data = Dict("profiles", wprof, "note", PlayProfileNote);
-                LW(p, "Выбери профиль MO2, с которым игру открывают кнопка «Запустить G.A.M.M.A.» и ярлык «GAMMA Coop».", CText);
+                LW(p, "Выбери профиль MO2, с которым игру открывают кнопка «Запустить G.A.M.M.A.» и ярлык «G.A.M.M.A. Coop».", CText);
                 L(p, "", CText);
                 p.Items = new List<string>();
                 foreach (string n in profs)
@@ -1775,7 +1792,7 @@ namespace GammaCoop
                         LW(d, path, Tone[7]);
                         L(d, "Файлов в нём: " + plan.Files.Count + " (модов " + plan.Mods.Count + "), убрать у друга: " + plan.Removals.Count, CMuted);
                         L(d, "", CText);
-                        LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит только эти файлы. Нужен установщик Alpha 5 (он обновится от тебя сам).", CWarn);
+                        LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «G.A.M.M.A. Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит только эти файлы. Нужен установщик Alpha 5 (он обновится от тебя сам).", CWarn);
                         d.Keys = "[Enter] В меню   [O] Показать файл в папке";
                         d.OnEnter = delegate (int n) { HubHome(); };
                         d.Hot[ConsoleKey.O] = delegate () { OpenInExplorer(path); };
@@ -1814,7 +1831,7 @@ namespace GammaCoop
                     LW(d, (string)o[0], Tone[7]);
                     L(d, "Модов в нём: " + o[1], CMuted);
                     L(d, "", CText);
-                    LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «GAMMA Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит эти моды.", CWarn);
+                    LW(d, "Отправь его другу (например через LocalSend). У него: ярлык «G.A.M.M.A. Coop» с зажатым Shift → [4] Починить кооп (или [2]) — установщик сам найдёт файл и заменит эти моды.", CWarn);
                     string path = (string)o[0];
                     d.Keys = "[Enter] В меню   [O] Показать файл в папке";
                     d.OnEnter = delegate (int k) { HubHome(); };
@@ -2856,7 +2873,7 @@ namespace GammaCoop
                 eng.Stop(); eng = null;
             }
             simRepairFile = false;
-            string mediaKeys = RunMediaSim() + ",\"hubChars\":\"" + RunCharsSim() + "\"," + RunSettingsSim() + "," + RunFuSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunA4Sim() + "," + RunA5Sim() + "," + RunUpdateSim();   // their frames are not counted in hubFrames
+            string mediaKeys = RunMediaSim() + ",\"hubChars\":\"" + RunCharsSim() + "\"," + RunSettingsSim() + "," + RunFuSim() + "," + RunAddModSim() + "," + RunTeamSim() + "," + RunA4Sim() + "," + RunA5Sim() + "," + RunUpdateSim() + "," + RunWindowGuardSim();   // their frames are not counted in hubFrames
             screen = 3; pg = null; syncJobs = false;
             return "\"hub\":\"ok\",\"hubFrames\":" + frames + ",\"hubSave\":\"" + simSaveOk + "\",\"hubUpdate\":\"" + upd + "\",\"hubNoU\":\"" + noU + "\",\"hubApply\":\"" + app + "\",\"hubRepair\":\"" + rep + "\",\"hubIntegrity\":\"" + intOk + "/" + intBad + "\",\"hubHostRepair\":\"" + hostOk + "\",\"hubBaseFile\":\"" + baseOk + "\",\"hubKeys\":\"" + keysOk + "\",\"hubGfx\":\"" + gfxOk + "\",\"hubCrash\":\"" + crashOk + "\",\"hubSync\":\"" + syncOk + "\",\"hubVoiceFw\":\"" + fwOk + "\",\"hubLocalSend\":\"" + lsOk + "\",\"hubPlay\":\"" + playOk + "\",\"hubLaunch\":\"" + launchOk + "\",\"hubRepairFile\":\"" + offer + "/" + repZip + "\"," + mediaKeys;
         }

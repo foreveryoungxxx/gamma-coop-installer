@@ -2,6 +2,10 @@
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -2245,6 +2249,454 @@ namespace GammaCoop
                 return "True";
             }
             finally { simMediaRoot = old; screen = ss; pg = sp; msg = null; }
+        }
+
+        // ------------------------------------------------------------ Alpha 6: a friend's [U] «Обновиться от хоста»
+        class A6Srv
+        {
+            public readonly TcpListener L;
+            public readonly int Port;
+            public volatile int Hits;
+            public volatile string LastReq = "";
+            readonly string body;
+            readonly bool garbage;
+            volatile bool stop;
+
+            public A6Srv(string json, bool garbage)
+            {
+                body = json; this.garbage = garbage;
+                L = new TcpListener(IPAddress.Loopback, 0);
+                L.Start();
+                Port = ((IPEndPoint)L.LocalEndpoint).Port;
+                Thread th = new Thread(Loop);
+                th.IsBackground = true;
+                th.Start();
+            }
+
+            void Loop()
+            {
+                while (!stop)
+                {
+                    try
+                    {
+                        using (TcpClient c = L.AcceptTcpClient())
+                        {
+                            Hits++;
+                            NetworkStream ns = c.GetStream();
+                            ns.ReadTimeout = 2000;
+                            StringBuilder sb = new StringBuilder();
+                            byte[] buf = new byte[1024];
+                            while (sb.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal) < 0)
+                            {
+                                int n = ns.Read(buf, 0, buf.Length);
+                                if (n <= 0) break;
+                                sb.Append(Encoding.ASCII.GetString(buf, 0, n));
+                            }
+                            LastReq = sb.ToString();
+                            byte[] resp;
+                            if (garbage) { resp = new byte[300]; new Random(5).NextBytes(resp); }
+                            else
+                            {
+                                byte[] b = new UTF8Encoding(false).GetBytes(body);
+                                byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.Length + "\r\nConnection: close\r\n\r\n");
+                                resp = new byte[h.Length + b.Length];
+                                Buffer.BlockCopy(h, 0, resp, 0, h.Length); Buffer.BlockCopy(b, 0, resp, h.Length, b.Length);
+                            }
+                            ns.Write(resp, 0, resp.Length);
+                        }
+                    }
+                    catch (Exception) { if (stop) return; }
+                }
+            }
+
+            public void Stop() { stop = true; try { L.Stop(); } catch (Exception) { } }
+        }
+
+        static int A6ClosedPort()
+        {
+            TcpListener t = new TcpListener(IPAddress.Loopback, 0);
+            t.Start();
+            int p = ((IPEndPoint)t.LocalEndpoint).Port;
+            t.Stop();
+            return p;
+        }
+
+        static void A6Zip(string path, string manifest)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using (FileStream fs = new FileStream(path, FileMode.Create))
+            using (ZipArchive z = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                ZipArchiveEntry e = z.CreateEntry("manifest.json");
+                using (StreamWriter w = new StreamWriter(e.Open(), new UTF8Encoding(false))) w.Write(manifest);
+            }
+        }
+
+        static HostInfo A6Host(string id, string app)
+        {
+            HostInfo h = new HostInfo();
+            h.Host = "127.0.0.1"; h.Port = 27070; h.BuildId = id; h.Created = "2026-12-09T18:40:00Z"; h.Source = "HOST-PC"; h.App = app;
+            return h;
+        }
+
+        static HostInfo A6Fail(string why) { HostInfo h = new HostInfo(); h.Fail = why; return h; }
+
+        string RunA6Sim()
+        {
+            string probe = "no", friend = "no", sett = "no", stay = "no";
+            try { probe = RunA6Probe(); } catch (Exception e) { probe = "ошибка " + e.Message; }
+            try { friend = RunA6Friend(); } catch (Exception e) { friend = "ошибка " + e.Message; }
+            try { sett = RunA6Settings(); } catch (Exception e) { sett = "ошибка " + e.Message; }
+            try { stay = RunA6AutoStay(); } catch (Exception e) { stay = "ошибка " + e.Message; }
+            string lnk = "no";
+            try { lnk = RunA6Shortcut(); } catch (Exception e) { lnk = "ошибка " + e.Message; }
+            screen = 3; pg = null; msg = null;
+            return "\"a6Probe\":\"" + Esc(probe) + "\",\"a6FriendU\":\"" + Esc(friend) + "\",\"a6Settings\":\"" + Esc(sett) + "\",\"a6AutoStay\":\"" + Esc(stay) + "\",\"a6Shortcut\":\"" + Esc(lnk) + "\"";
+        }
+
+        static string LnkDesc(string lnk)
+        {
+            Type t = Type.GetTypeFromProgID("WScript.Shell");
+            object sh = Activator.CreateInstance(t);
+            object l = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+            return Convert.ToString(l.GetType().InvokeMember("Description", System.Reflection.BindingFlags.GetProperty, null, l, null));
+        }
+
+        // the desktop shortcut «G.A.M.M.A. Coop»: the G.A.M.M.A. icon when the modpack has one, our description, the old «GAMMA Coop» goes only when it is ours
+        string RunA6Shortcut()
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "gc_a6l_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string tg, wk, ar, ic;
+                Action<string> lg = delegate (string x) { };
+                // 1) an icon in the modpack, the old shortcuts of ours: both go, the new one points to the launcher with the G.A.M.M.A. icon
+                string g = Path.Combine(tmp, "g"), desk = Path.Combine(tmp, "desk");
+                string ico = Path.Combine(g, @"GAMMA\.Grok's Modpack Installer\G.A.M.M.A.\modpack_data\modpack_icon.ico");
+                string exe = Path.Combine(g, "GAMMA Coop.exe");
+                Directory.CreateDirectory(Path.GetDirectoryName(ico)); Directory.CreateDirectory(desk);
+                File.WriteAllBytes(ico, new byte[] { 0, 0, 1, 0 }); File.WriteAllBytes(exe, new byte[] { 77, 90 });
+                Coop.MakeShortcut(Path.Combine(desk, "GAMMA Coop.lnk"), exe, g);
+                Coop.MakeShortcut(Path.Combine(desk, "GAMMA Coop — сборка.lnk"), exe, g);
+                Engine.PlaceGameShortcut(desk, g, exe, lg);
+                string nl = Path.Combine(desk, Engine.GameLnkName);
+                if (!File.Exists(nl)) return TFail("нет нового ярлыка");
+                if (File.Exists(Path.Combine(desk, "GAMMA Coop.lnk")) || File.Exists(Path.Combine(desk, "GAMMA Coop — сборка.lnk"))) return TFail("старые ярлыки остались");
+                Mover.ReadLink(nl, out tg, out wk, out ar, out ic);
+                if (!string.Equals(tg, exe, StringComparison.OrdinalIgnoreCase)) return TFail("цель " + tg);
+                if (!string.Equals(wk.TrimEnd('\\'), g, StringComparison.OrdinalIgnoreCase)) return TFail("папка " + wk);
+                if (!string.Equals(ic, ico + ",0", StringComparison.OrdinalIgnoreCase)) return TFail("значок " + ic);
+                string ds = LnkDesc(nl);
+                if (ds != "G.A.M.M.A. Coop — игра с друзьями") return TFail("описание " + ds);
+                // 2) no icon in the modpack; somebody else's «GAMMA Coop.lnk» (not our launcher) stays
+                string g2 = Path.Combine(tmp, "g2"), desk2 = Path.Combine(tmp, "desk2");
+                string exe2 = Path.Combine(g2, "GAMMA Coop.exe");
+                Directory.CreateDirectory(g2); Directory.CreateDirectory(desk2);
+                File.WriteAllBytes(exe2, new byte[] { 77, 90 });
+                Coop.MakeShortcut(Path.Combine(desk2, "GAMMA Coop.lnk"), @"C:\Windows\notepad.exe", @"C:\Windows");
+                Engine.PlaceGameShortcut(desk2, g2, exe2, lg);
+                if (!File.Exists(Path.Combine(desk2, "GAMMA Coop.lnk"))) return TFail("чужой ярлык «GAMMA Coop» удалён");
+                Mover.ReadLink(Path.Combine(desk2, Engine.GameLnkName), out tg, out wk, out ar, out ic);
+                if (!string.Equals(ic, exe2 + ",0", StringComparison.OrdinalIgnoreCase)) return TFail("значок без иконки сборки " + ic);
+                // 3) a second run over an existing new shortcut: still one, same target
+                Engine.PlaceGameShortcut(desk, g, exe, lg);
+                if (Directory.GetFiles(desk, "*.lnk").Length != 1) return TFail("ярлыков после повтора: " + Directory.GetFiles(desk, "*.lnk").Length);
+                return "True";
+            }
+            finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
+        }
+
+        // the real probe against real local sockets: the address order, the dedupe, no address / nobody there / garbage
+        string RunA6Probe()
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "gc_a6p_" + Guid.NewGuid().ToString("N"));
+            A6Srv s1 = null, s2 = null, sg = null;
+            Func<string, HostInfo> oldHook = HostCheck.Hook;
+            HostCheck.Hook = null;
+            try
+            {
+                Directory.CreateDirectory(tmp);
+                List<string> log = new List<string>();
+                Action<string> lg = delegate (string x) { log.Add(x); };
+                s1 = new A6Srv("{\"buildId\":\"4311f2b23923\",\"created\":\"2026-12-09T18:40:00Z\",\"sourceComputer\":\"HOST-PC\",\"app\":\"Alpha 6\",\"files\":3,\"bytes\":10}", false);
+                s2 = new A6Srv("{\"buildId\":\"aaaaaaaaaaaa\",\"created\":\"\",\"sourceComputer\":\"OTHER\",\"app\":\"Alpha 5\"}", false);
+                sg = new A6Srv("", true);
+                int closed = A6ClosedPort();
+
+                // launcher.json "host" with a port
+                string g1 = Path.Combine(tmp, "g1");
+                WF(g1, @"GAMMA Coop\launcher.json", "{\"host\":\"127.0.0.1:" + s1.Port + "\"}");
+                HostInfo a = HostCheck.Probe(g1, null, lg);
+                bool p1 = a.Fail == "" && a.BuildId == "4311f2b23923" && a.App == "Alpha 6" && a.Source == "HOST-PC" && a.Created == "2026-12-09T18:40:00Z" && a.Port == s1.Port && a.Host == "127.0.0.1" && s1.LastReq.StartsWith("GET /gc/info HTTP/1.1");
+
+                // an unreachable launcher.json host, then the hostAddresses of a build zip
+                string g2 = Path.Combine(tmp, "g2");
+                WF(g2, @"GAMMA Coop\launcher.json", "{\"host\":\"127.0.0.1:" + closed + "\"}");
+                A6Zip(Path.Combine(g2, @"GAMMA Coop\builds\GAMMA_Coop_build_x.zip"), "{\"buildId\":\"4311f2b23923\",\"hostAddresses\":[\"127.0.0.1\"],\"syncPort\":" + s1.Port + "}");
+                log.Clear();
+                HostInfo b = HostCheck.Probe(g2, null, lg);
+                bool p2 = b.Fail == "" && b.BuildId == "4311f2b23923" && b.Port == s1.Port && log.Exists(delegate (string x) { return x.Contains(":" + closed + " "); });
+
+                // the daemon's address answers first; the same address from two sources is tried once
+                int hits1 = s1.Hits;
+                HostInfo c = HostCheck.Probe(g1, delegate () { return "127.0.0.1:" + s2.Port; }, lg);
+                bool p3 = c.BuildId == "aaaaaaaaaaaa" && c.Source == "OTHER" && s1.Hits == hits1;
+                log.Clear();
+                HostInfo c2 = HostCheck.Probe(g2, delegate () { return "127.0.0.1:" + closed; }, lg);
+                int tried = 0;
+                foreach (string x in log) if (x.Contains(":" + closed + " ")) tried++;
+                bool p3b = c2.Fail == "" && tried == 1;
+
+                // nothing known / the daemon throws
+                string g4 = Path.Combine(tmp, "g4");
+                Directory.CreateDirectory(g4);
+                HostInfo d = HostCheck.Probe(g4, delegate () { return ""; }, lg);
+                HostInfo d2 = HostCheck.Probe(g4, delegate () { throw new Exception("лаунчер молчит"); }, lg);
+                HostInfo d3 = HostCheck.Probe(null, null, lg);
+                bool p4 = d.Fail == "noaddr" && d.BuildId.Length == 0 && d2.Fail == "noaddr" && d3.Fail == "noaddr";
+
+                // only a closed port; a server that sends garbage
+                string g5 = Path.Combine(tmp, "g5");
+                WF(g5, @"GAMMA Coop\launcher.json", "{\"host\":\"127.0.0.1:" + closed + "\"}");
+                Stopwatch sw = Stopwatch.StartNew();
+                HostInfo e1 = HostCheck.Probe(g5, null, lg);
+                bool p5 = e1.Fail == "offline" && sw.ElapsedMilliseconds < 4000;
+                string g6 = Path.Combine(tmp, "g6");
+                WF(g6, @"GAMMA Coop\launcher.json", "{\"host\":\"127.0.0.1:" + sg.Port + "\"}");
+                sw.Reset(); sw.Start();
+                HostInfo e2 = HostCheck.Probe(g6, null, lg);
+                bool p6 = e2.Fail == "offline" && sg.Hits >= 1 && sw.ElapsedMilliseconds < 6000;
+                string res = p1 && p2 && p3 && p3b && p4 && p5 && p6 ? "True" : "False " + Bits(new bool[] { p1, p2, p3, p3b, p4, p5, p6 });
+                return res;
+            }
+            finally
+            {
+                HostCheck.Hook = oldHook;
+                if (s1 != null) s1.Stop();
+                if (s2 != null) s2.Stop();
+                if (sg != null) sg.Stop();
+                try { Directory.Delete(tmp, true); } catch (Exception) { }
+            }
+        }
+
+        // the walk of a friend's [U] (fake daemon + the probe hook)
+        string RunA6Friend()
+        {
+            bool oSync = syncJobs, oFriend = simFriend, oLoadAuto = loadAuto, oStay = hAutoStay;
+            string oMy = simMyId, oZip = teamLoadedZip, oState = hostState;
+            HostInfo oInfo = hostInfo;
+            DateTime oAt = hostProbeAt;
+            FakeDaemon oFake = fakeD;
+            Action<string, string> oLoad = startLoadHook;
+            Func<string, HostInfo> oHook = HostCheck.Hook;
+            Func<string, string, string> oDc = daemonCallHook;
+            SelfUpdate.CheckResult oUp = upCheck;
+            int oScreen = screen;
+            ConsoleKeyInfo enter = Key(ConsoleKey.Enter, '\r'), esc = Key(ConsoleKey.Escape, (char)27);
+            try
+            {
+                syncJobs = true; simFriend = true; simMyId = "3f04cc32654a"; teamLoadedZip = ""; daemonCallHook = null;
+                upCheck = new SelfUpdate.CheckResult { Current = "Alpha 3", Latest = "Alpha 4", Newer = true };
+                fakeD = new FakeDaemon("friend"); fakeD.AppDir = appDir;
+                HostInfo cur = A6Host("4311f2b23923", "Alpha 6");
+                HostCheck.Hook = delegate (string r) { return cur; };
+                List<string> loads = new List<string>();
+                startLoadHook = delegate (string f, string rr) { loads.Add(f + "|" + loadAuto + "|" + hAutoStay + "|" + (teamLoadedZip == f)); };
+                screen = 3; pg = null; msg = null;
+
+                // the host has a newer build: the offer, then the download follows the daemon and the load starts automatic + staying
+                HubKey(Key(ConsoleKey.U, 'u')); ViewCheck("hub: [a6] host update");
+                string t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool f1 = pg != null && pg.Kind == "hostUpdate" && pg.Title == "ОБНОВИТЬСЯ ОТ ХОСТА" && t.Contains("У хоста новая сборка: id 4311f2b2 от ") && t.Contains(", с HOST-PC, установщик хоста Alpha 6. У тебя: 3f04cc32, установщик " + Coop.CurrentVersion + ".")
+                    && t.Contains("Скачаю только отличающиеся файлы и сразу применю; моды, которых нет у хоста, уйдут в резерв как обычно.") && pg.Keys == "[Enter] Обновиться   [Esc] Назад" && hostState == "online";
+                HubKey(enter);
+                string zip = fakeD.UZip;
+                bool f2 = zip.Length > 0 && fakeD.Posts.Contains("update") && loads.Count == 1 && loads[0] == zip + "|True|True|True" && teamLoadedZip == zip && job == null;
+                loadAuto = false; hAutoStay = false; pg = null;
+
+                // the same build: nothing to download; the host's app differs -> one more line
+                cur = A6Host("3F04CC32654A", "Alpha 7");
+                HubKey(Key(ConsoleKey.U, 'u')); ViewCheck("hub: [a6] host same");
+                t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool f3 = pg != null && pg.Kind == "info" && t.Contains("У тебя сборка хоста (id 3f04cc32), установщик " + Coop.CurrentVersion) && t.Contains("у хоста установщик Alpha 7 — подтянется со следующей сборкой хоста") && pg.Keys == "[Enter] В меню";
+                HubKey(enter);
+                cur = A6Host("3f04cc32654a", Coop.CurrentVersion);
+                HubKey(Key(ConsoleKey.U, 'u'));
+                t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool f3b = pg != null && pg.Kind == "info" && !t.Contains("подтянется") && loads.Count == 1;
+                HubKey(enter);
+
+                // the host is not there: R is the main button, [G] goes to GitHub and not to the base helper
+                cur = A6Fail("offline");
+                HubKey(Key(ConsoleKey.U, 'u')); ViewCheck("hub: [a6] host offline");
+                t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool rPrimary = false;
+                if (pg != null)
+                {
+                    Dictionary<string, object> ps = BuildSnapshot()["page"] as Dictionary<string, object>;
+                    foreach (object o in (List<object>)ps["keys"]) { Dictionary<string, object> kd = (Dictionary<string, object>)o; if ((string)kd["k"] == "R" && kd.ContainsKey("primary")) rPrimary = true; else if (kd.ContainsKey("primary")) rPrimary = false; }
+                }
+                bool f4 = pg != null && pg.Kind == "hostOffline" && t.Contains("Хост не в сети — попроси его открыть GAMMA Coop или запустить игру. Нужен Radmin VPN у обоих.")
+                    && pg.Keys == "[R] Проверить снова   [G] Обновить установщик с GitHub   [Esc] Назад" && rPrimary && hostState == "offline";
+                HubKey(Key(ConsoleKey.G, 'g')); ViewCheck("hub: [a6] github confirm");
+                t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool f5 = pg != null && pg.Kind == "selfUpdate" && job == null && t.Contains("Это обновит только установщик; сборка (моды) останется прежней до обновления от хоста") && pg.Data != null && (bool)pg.Data["friend"];
+                HubKey(esc);
+                bool f5b = pg == null;
+                upCheck = new SelfUpdate.CheckResult { Current = "Alpha 6", Latest = "Alpha 6", Newer = false };
+                HubKey(Key(ConsoleKey.U, 'u'));
+                HubKey(Key(ConsoleKey.G, 'g'));
+                bool f6 = pg != null && pg.Kind == "hostOffline" && msg == "У тебя последняя версия с GitHub" && job == null;
+                cur = A6Host("4311f2b23923", "Alpha 6");
+                HubKey(Key(ConsoleKey.R, 'r'));
+                bool f7 = pg != null && pg.Kind == "hostUpdate" && hostState == "online";
+                HubKey(esc);
+
+                // no address at all
+                cur = A6Fail("noaddr");
+                HubKey(Key(ConsoleKey.U, 'u')); ViewCheck("hub: [a6] host noaddr");
+                t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool f8 = pg != null && pg.Kind == "hostOffline" && t.Contains("Не знаю адрес хоста: вступи в его команду ([T] Команда → код приглашения) или загрузи его сборку ([2]).") && hostState == "noaddr" && pg.Keys.StartsWith("[R] ");
+                HubKey(esc);
+
+                // the daemon says «error»
+                cur = A6Host("4311f2b23923", "Alpha 6");
+                daemonCallHook = delegate (string m, string b) { return "{\"update\":{\"state\":\"error\",\"text\":\"Хост не нашёл нужные файлы\",\"frac\":0,\"zip\":\"\"}}"; };
+                HubKey(Key(ConsoleKey.U, 'u'));
+                HubKey(enter); ViewCheck("hub: [a6] host error");
+                t = pg != null ? string.Join("\n", pg.WText.ToArray()) : "";
+                bool f9 = pg != null && pg.Kind == "error" && t.Contains("Хост не нашёл нужные файлы") && loads.Count == 1 && !hAutoStay;
+                HubKey(enter);
+                bool f10 = pg == null && job == null;
+                string res = f1 && f2 && f3 && f3b && f4 && f5 && f5b && f6 && f7 && f8 && f9 && f10 ? "True" : "False " + Bits(new bool[] { f1, f2, f3, f3b, f4, f5, f5b, f6, f7, f8, f9, f10 });
+                return res;
+            }
+            finally
+            {
+                syncJobs = oSync; simFriend = oFriend; loadAuto = oLoadAuto; hAutoStay = oStay; simMyId = oMy; teamLoadedZip = oZip; hostState = oState; hostInfo = oInfo; hostProbeAt = oAt;
+                fakeD = oFake; startLoadHook = oLoad; HostCheck.Hook = oHook; daemonCallHook = oDc; upCheck = oUp;
+                screen = oScreen; pg = null; msg = null; job = null;
+            }
+        }
+
+        // the row «Установщик» of a friend on the settings page, its [U] / [G], the quiet look at the host, the banner
+        string RunA6Settings()
+        {
+            bool oSync = syncJobs, oFriend = simFriend;
+            string oMy = simMyId, oState = hostState, oMedia = simMediaRoot;
+            HostInfo oInfo = hostInfo;
+            DateTime oAt = hostProbeAt;
+            Func<string, HostInfo> oHook = HostCheck.Hook;
+            SelfUpdate.CheckResult oUp = upCheck;
+            int oScreen = screen;
+            string tmp = Path.Combine(Path.GetTempPath(), "gc_a6s_" + Guid.NewGuid().ToString("N"));
+            ConsoleKeyInfo enter = Key(ConsoleKey.Enter, '\r'), esc = Key(ConsoleKey.Escape, (char)27);
+            try
+            {
+                string game = Path.Combine(tmp, "game");
+                MakeTree(game);
+                simMediaRoot = game; syncJobs = true; simFriend = true; simMyId = "3f04cc32654a";
+                upCheck = new SelfUpdate.CheckResult { Current = "Alpha 3", Latest = "Alpha 4", Newer = true };
+                int calls = 0;
+                HostInfo cur = A6Host("4311f2b23923", "Alpha 6");
+                HostCheck.Hook = delegate (string r) { calls++; return cur; };
+                hostInfo = null; hostState = ""; hostProbeAt = DateTime.MinValue;
+                screen = 3; pg = null; msg = null;
+
+                HubKey(Key(ConsoleKey.N, 'n')); ViewCheck("hub: [a6] settings friend");
+                Dictionary<string, object> up = pg != null && pg.Data != null ? pg.Data["installer"] as Dictionary<string, object> : null;
+                bool s1 = pg != null && pg.Kind == "settings" && calls == 1 && pg.Items.Count == 8 && pg.Items[5] == "Установщик: Alpha 3 · сборка у тебя 3f04cc32, у хоста 4311f2b2 — [U] обновиться от хоста"
+                    && up != null && (string)up["mode"] == "friend" && (string)up["mine"] == "3f04cc32" && (string)up["host"] == "4311f2b2" && (string)up["hostState"] == "online" && (string)up["hostApp"] == "Alpha 6"
+                    && pg.Keys.Contains("[U] Обновиться от хоста") && pg.Keys.Contains("[G] Обновить установщик с GitHub");
+
+                // every state of the row (the page refreshes itself when the look at the host ends)
+                string ver = "Alpha 3", head = "Установщик: " + ver + " · сборка у тебя 3f04cc32";
+                cur = A6Host("3f04cc32654a", "Alpha 6"); hostInfo = cur; hostState = "online"; hostVer++; pg.Tick();
+                bool s2 = pg.Items[5] == head + ", у хоста такая же ✓";
+                hostInfo = A6Fail("offline"); hostState = "offline"; hostVer++; pg.Tick();
+                bool s3 = pg.Items[5] == head + ", хост не в сети — [U] проверить снова";
+                hostInfo = A6Fail("noaddr"); hostState = "noaddr"; hostVer++; pg.Tick();
+                bool s4 = pg.Items[5] == head + ", адрес хоста неизвестен — [U] подробнее";
+                hostInfo = null; hostState = "checking"; hostVer++; pg.Tick();
+                bool s5 = pg.Items[5] == head + ", проверяю хост…" && (string)((Dictionary<string, object>)pg.Data["installer"])["hostState"] == "checking";
+
+                // [G] opens the GitHub path, not the base helper
+                HubKey(Key(ConsoleKey.G, 'g'));
+                bool s6 = pg != null && pg.Kind == "selfUpdate" && job == null && (bool)pg.Data["friend"];
+                HubKey(esc);
+
+                // a fresh look is not repeated within a minute, a stale one is
+                hostProbeAt = DateTime.UtcNow; calls = 0;
+                HubKey(Key(ConsoleKey.N, 'n'));
+                bool s7 = calls == 0;
+                HubKey(esc);
+                hostProbeAt = DateTime.UtcNow.AddSeconds(-61);
+                cur = A6Host("4311f2b23923", "Alpha 6");
+                HubKey(Key(ConsoleKey.N, 'n'));
+                bool s8 = calls == 1 && hostState == "online" && pg.Items[5].Contains("у хоста 4311f2b2");
+
+                // Enter on the row = the friend flow
+                pg.Sel = 5; HubKey(enter);
+                bool s9 = pg != null && pg.Kind == "hostUpdate";
+                HubKey(esc);
+
+                // the banner: the host's build is not the installed one (the «installed» line of the hub would hide it, so it is off here)
+                ProgressFile oFp = fprog;
+                fprog = null;
+                Dictionary<string, object> bn = BuildSnapshot()["banner"] as Dictionary<string, object>;
+                bool b1 = bn != null && (string)bn["key"] == "U" && ((string)bn["text"]).Contains("Хост обновил сборку");
+                hostInfo = A6Host(hubBuildId, "Alpha 6");
+                bool b2 = BuildSnapshot()["banner"] == null;
+                hostInfo = cur; hostState = "offline";
+                bool b3 = BuildSnapshot()["banner"] == null;
+                fprog = oFp;
+
+                // a solo player keeps the old row and has no [G] on this page
+                simFriend = false;
+                HubKey(Key(ConsoleKey.N, 'n'));
+                bool s10 = pg != null && pg.Kind == "settings" && pg.Keys.Contains("[U] Проверить обновления") && !pg.Keys.Contains("[G]") && pg.Items[5].StartsWith("Установщик: Alpha 3 → вышла Alpha 4");
+                HubKey(Key(ConsoleKey.G, 'g'));
+                bool s11 = pg != null && pg.Kind == "settings" && job == null;
+                HubKey(esc);
+                string res = s1 && s2 && s3 && s4 && s5 && s6 && s7 && s8 && s9 && b1 && b2 && b3 && s10 && s11 ? "True" : "False " + Bits(new bool[] { s1, s2, s3, s4, s5, s6, s7, s8, s9, b1, b2, b3, s10, s11 });
+                return res;
+            }
+            finally
+            {
+                syncJobs = oSync; simFriend = oFriend; simMyId = oMy; hostState = oState; hostInfo = oInfo; hostProbeAt = oAt; HostCheck.Hook = oHook; upCheck = oUp;
+                simMediaRoot = oMedia; screen = oScreen; pg = null; msg = null; job = null;
+                try { Directory.Delete(tmp, true); } catch (Exception) { }
+            }
+        }
+
+        // «Обновиться от хоста» applies the build and stays; the launcher's own automatic load still starts the launcher
+        string RunA6AutoStay()
+        {
+            bool oAuto = hAuto, oStay = hAutoStay;
+            string oRoot = hRoot;
+            Func<string, bool> oHook = autoLaunchHook;
+            int oScreen = screen;
+            try
+            {
+                List<string> launched = new List<string>();
+                autoLaunchHook = delegate (string r) { launched.Add(r); return true; };
+                hRoot = @"R:\game";
+                hAuto = true; hAutoStay = true;
+                AutoLoadDone(null);
+                bool a1 = launched.Count == 0 && !hAutoStay;
+                hAuto = true; hAutoStay = false;
+                AutoLoadDone(null);
+                bool a2 = launched.Count == 1 && launched[0] == @"R:\game";
+                hAutoStay = true; hAuto = true;
+                HubHome();
+                bool a3 = !hAutoStay && !hAuto;
+                ShowHostSame("3f04cc32654a", "");
+                bool a4 = pg != null && pg.Kind == "info" && string.Join("\n", pg.WText.ToArray()).Contains("У тебя сборка хоста (id 3f04cc32)");
+                HubKey(Key(ConsoleKey.Enter, '\r'));
+                bool a5 = pg == null && launched.Count == 1;
+                return a1 && a2 && a3 && a4 && a5 ? "True" : "False " + Bits(new bool[] { a1, a2, a3, a4, a5 });
+            }
+            finally { autoLaunchHook = oHook; hAuto = oAuto; hAutoStay = oStay; hRoot = oRoot; screen = oScreen; pg = null; msg = null; }
         }
     }
 }

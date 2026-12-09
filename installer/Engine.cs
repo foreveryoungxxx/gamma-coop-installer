@@ -1150,12 +1150,9 @@ namespace GammaCoop
                 string desk = Finder.DesktopDir();
                 Directory.CreateDirectory(desk);
                 File.Copy(guide, Path.Combine(desk, guideName), true);
-                Coop.MakeShortcut(Path.Combine(desk, "GAMMA Coop.lnk"), exeOut, root);
+                PlaceGameShortcut(desk, root, exeOut, log);
                 // the installer itself goes into the game folder; one shortcut only: the launcher opens the hub when Shift is held
                 Coop.CopyApp(appDir, root, log);
-                string oldLnk = Path.Combine(desk, "GAMMA Coop — сборка.lnk");   // second shortcut of older versions
-                try { if (File.Exists(oldLnk)) { File.Delete(oldLnk); log("Убран старый второй ярлык: " + oldLnk); } }
-                catch (Exception e) { log("Старый ярлык не убран: " + e.Message); }
                 PackInfo wi = applied ?? PickPack();
                 Coop.WriteInstalled(root, wi);
                 log("Ярлыки на рабочем столе и инструкция готовы, installed.json записан");
@@ -1177,7 +1174,7 @@ namespace GammaCoop
                 string newVer = Coop.AppVersion(appDir);
                 string upd = (r == 1 || r == 2) && newVer != oldVer ? " Установщик обновлён: " + oldVer + " → " + newVer + "." : "";
                 if (r == 1) lock (L) { Note = "Лаунчер обновлён до версии сборки хоста." + upd; }
-                else if (r == 2) lock (L) { Note = "Приложение обновлено, но ярлык «GAMMA Coop» ещё занят — он обновится при следующей загрузке сборки." + upd; }
+                else if (r == 2) lock (L) { Note = "Приложение обновлено, но ярлык «G.A.M.M.A. Coop» ещё занят — он обновится при следующей загрузке сборки." + upd; }
             }
             catch (Exception e) { log("Обновление приложения из сборки: " + e.Message); }
         }
@@ -1186,6 +1183,48 @@ namespace GammaCoop
         {
             foreach (string l in s.Replace("\r", "").Split('\n')) if (l.Trim().Length > 0) return l.Trim();
             return "";
+        }
+
+        public const string GameLnkName = "G.A.M.M.A. Coop.lnk";
+
+        // the game's shortcut on the desktop: «G.A.M.M.A. Coop» with the G.A.M.M.A. icon (the launcher's own icon when the modpack has none);
+        // the shortcuts of older versions go away: «GAMMA Coop — сборка» always, «GAMMA Coop» only when it is ours (points to GAMMA Coop.exe)
+        internal static void PlaceGameShortcut(string desk, string root, string exeOut, Action<string> log)
+        {
+            string gIcon = Path.Combine(root, @"GAMMA\.Grok's Modpack Installer\G.A.M.M.A.\modpack_data\modpack_icon.ico");
+            MakeGameShortcut(Path.Combine(desk, GameLnkName), exeOut, root, File.Exists(gIcon) ? gIcon : exeOut, "G.A.M.M.A. Coop — игра с друзьями");
+            string oldLnk = Path.Combine(desk, "GAMMA Coop — сборка.lnk");   // second shortcut of older versions
+            try { if (File.Exists(oldLnk)) { File.Delete(oldLnk); log("Убран старый второй ярлык: " + oldLnk); } }
+            catch (Exception e) { log("Старый ярлык не убран: " + e.Message); }
+            string oldMain = Path.Combine(desk, "GAMMA Coop.lnk");             // the shortcut's name before Alpha 6
+            try
+            {
+                string tg, wk, ar, ic;
+                if (File.Exists(oldMain))
+                {
+                    Mover.ReadLink(oldMain, out tg, out wk, out ar, out ic);
+                    if (string.Equals(Path.GetFileName(tg ?? ""), "GAMMA Coop.exe", StringComparison.OrdinalIgnoreCase)) { File.Delete(oldMain); log("Убран старый ярлык: " + oldMain); }
+                }
+            }
+            catch (Exception e) { log("Старый ярлык не убран: " + e.Message); }
+        }
+
+        // the desktop shortcut of the game: Coop.MakeShortcut, then our own description (WScript.Shell by late binding)
+        internal static void MakeGameShortcut(string lnkPath, string target, string workDir, string iconFile, string desc)
+        {
+            Coop.MakeShortcut(lnkPath, target, workDir, iconFile);
+            try { SetLnkDescription(lnkPath, desc); }
+            catch (Exception) { }   // only the tooltip: never fail the install over it
+        }
+
+        static void SetLnkDescription(string lnkPath, string desc)
+        {
+            Type t = Type.GetTypeFromProgID("WScript.Shell");
+            object sh = Activator.CreateInstance(t);
+            object lnk = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnkPath });
+            Type lt = lnk.GetType();
+            lt.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, lnk, new object[] { desc });
+            lt.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, lnk, null);
         }
 
         void Cleanup()

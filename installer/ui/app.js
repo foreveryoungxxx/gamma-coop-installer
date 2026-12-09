@@ -106,7 +106,7 @@ const KIND_NAV = {
   rootList: 'load', askRoot: 'load', buildList: 'load', diff: 'load', same: 'load', fullSync: 'load', closeGame: 'load', pending: 'load',
   profilePick: 'save', saved: 'save', integrity: 'integrity', extrasConfirm: 'integrity', repairOffer: 'repair', repairConfirm: 'repair',
   addModPick: 'addmod', addModChoose: 'addmod', addModConfirm: 'addmod', addModExists: 'addmod', addModFomod: 'addmod', addModDone: 'addmod',
-  keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', settings: 'settings', moveCheck: 'settings', moveDone: 'settings', team: 'team', achievements: 'achievements', selfUpdate: 'settings', rendererPick: 'settings', movePending: 'settings', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
+  keys: 'keys', playProfile: 'home', gfx: 'gfx', crashes: 'crashes', shots: 'shots', chars: 'chars', logs: 'logs', settings: 'settings', moveCheck: 'settings', moveDone: 'settings', team: 'team', achievements: 'achievements', selfUpdate: 'settings', hostUpdate: 'settings', hostOffline: 'settings', rendererPick: 'settings', movePending: 'settings', repairHelper: 'helper', repairBuildConfirm: 'helper', repairDone: 'helper', basePlan: 'base', baseDone: 'base',
 };
 function navId(s) {
   if (s.nav) return s.nav;
@@ -217,7 +217,7 @@ function listHtml(items, sel, detail, o) {
 }
 const toneBox = (p, tone) => callout(tone, lines(p.lines), '', 'big');
 
-const INLINE = { saved: ['R'], diff: ['P', 'B'], keys: ['C', 'V'], settings: ['Enter', 'E', 'M', 'U', 'S', 'R', 'H', 'F'], team: ['E', 'R', 'X', 'W'], achievements: ['Del'], addModPick: ['O', 'D'] };
+const INLINE = { saved: ['R'], diff: ['P', 'B'], keys: ['C', 'V'], settings: ['Enter', 'E', 'M', 'U', 'G', 'S', 'R', 'H', 'F'], team: ['E', 'R', 'X', 'W'], achievements: ['Del'], addModPick: ['O', 'D'] };
 /* add a mod (part C) */
 const AMEXT = { zip: 'ZIP', '7z': '7Z', rar: 'RAR' };
 const amProf = (d, withBtn) => '<div class="amprof"><span class="t-muted">Мод встанет в профиль</span><b class="t-text">«' + esc(d.profile) + '»</b>' + (withBtn ? '<button class="btn sm" data-act="key" data-k="P">Сменить' + kc('P') + '</button>' : '') + '</div>';
@@ -430,6 +430,8 @@ const KINDS = {
   team: teamPage, achievements: achPage,
   confirm(p) { return '<div class="stack">' + callout('warn', lines(p.lines), 'Подтверди', 'big') + '</div>'; },
   selfUpdate(p) { const d = p.data || {}; return '<div class="stack">' + callout('accent', lines(p.lines), 'Обновление установщика', 'big') + panel('', amKv([['Сейчас', esc(d.current)], ['Вышла', '<b class="t-ok">' + esc(d.latest) + '</b>']])) + '</div>'; },
+  hostUpdate(p) { const d = p.data || {}; return '<div class="stack">' + callout('accent', lines(p.lines), 'Обновление от хоста', 'big') + panel('', amKv([['У хоста', '<b class="t-ok mono">' + esc(d.host) + '</b>' + (d.created ? ' <span class="t-dim">от ' + esc(d.created) + (d.source ? ', ' + esc(d.source) : '') + '</span>' : '')], ['У тебя', '<span class="mono">' + esc(d.mine || 'нет') + '</span>'], ['Установщик', esc(d.app) + (d.hostApp ? ' <span class="t-dim">· у хоста ' + esc(d.hostApp) + '</span>' : '')]])) + '</div>'; },
+  hostOffline(p) { const d = p.data || {}; return '<div class="stack">' + callout('warn', lines(p.lines), d.noaddr ? 'Адрес хоста неизвестен' : 'Хост не в сети', 'big') + '</div>'; },
   rendererPick(p) {
     const d = p.data || {};
     return '<div class="stack">' + lines(p.lines) + listHtml(p.items || [], p.sel, null, { fmt: (it, i) => '<span class="grow">' + esc(it) + '</span>' + ((i === 0 && !d.current) || (i > 0 && String(it).toLowerCase() === String(d.current || '').toLowerCase()) ? badge('сейчас', 'accent') : '') }) + '</div>';
@@ -439,7 +441,14 @@ const KINDS = {
 };
 function updRow(u) {
   u = u || {};
-  if (u.mode === 'friend') return '<div class="row"><div class="grow"><div class="sl">Установщик</div><div class="nick">' + esc(u.current) + '</div><div class="t-dim sm-t">Ты обновляешься вместе со сборкой хоста: [2] Загрузить сборку.</div></div></div>';
+  if (u.mode === 'friend') {
+    const st = u.hostState, on = st === 'online', bad = st === 'offline' || st === 'noaddr';
+    const note = on ? (u.same ? '<div class="t-ok sm-t">Сборка такая же, как у хоста ✓</div>' : '<div class="t-warn sm-t">У хоста другая сборка: <span class="mono">' + esc(u.host) + '</span>, у тебя <span class="mono">' + esc(u.mine || 'нет') + '</span></div>')
+      : st === 'offline' ? '<div class="t-warn sm-t">Хост не в сети — пусть откроет GAMMA Coop. Нужен Radmin VPN у обоих.</div>'
+      : st === 'noaddr' ? '<div class="t-warn sm-t">Адрес хоста неизвестен — вступи в его команду или загрузи его сборку.</div>' : '<div class="t-dim sm-t">Проверяю хост…</div>';
+    return '<div class="row"><div class="grow"><div class="sl">Установщик</div><div class="nick">' + esc(u.current) + '</div><div class="t-dim sm-t">Сборка у тебя: <span class="mono">' + esc(u.mine || 'нет') + '</span></div>' + note + '</div>' +
+      btn('U', on && !u.same ? 'Обновиться от хоста' : (bad ? 'Проверить снова' : 'Проверить хост'), { sm: true, primary: on && !u.same }) + btn('G', 'Обновить с GitHub', { sm: true }) + '</div>';
+  }
   return '<div class="row"><div class="grow"><div class="sl">Установщик</div><div class="nick">' + esc(u.current) + '</div>' + (u.newer ? '<div class="t-ok sm-t">Вышла ' + esc(u.latest) + '</div>' : '<div class="t-dim sm-t">Версия берётся с GitHub.</div>') + '</div>' + btn('U', u.newer ? 'Обновить до ' + u.latest : 'Проверить обновления', { sm: true, primary: !!u.newer }) + '</div>';
 }
 const SEVS = { 1: ['bad', '1 · Критично — не сыграете вместе / вылет'], 2: ['warn', '2 · Серьёзно — возможен рассинхрон'], 3: ['accent', '3 · Заметно — разный звук и тексты'], 4: ['muted', '4 · Только у тебя — графика и интерфейс'] };

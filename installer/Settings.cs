@@ -258,13 +258,16 @@ namespace GammaCoop
             p.Items.Add("Переехать с G.A.M.M.A. в другую папку…");
             string mode = ReadStartMode(r), rend = ReadRenderer(r);
             List<string> titles = RendererTitles(r);
+            bool friendU = IsFriend(r);
+            if (friendU) HostProbeIfStale();
+            int shownVer = hostVer;
             Dictionary<string, object> up = UpSettingsData(r);
             p.Items.Add(UpSettingsLine(up));
             p.Items.Add("Запуск игры: " + (mode == "mo2" ? "Открывать Mod Organizer" : "Сразу в игру"));
             p.Items.Add("Рендер при запуске: " + (rend.Length > 0 ? rend : RendererAuto));
             p.Data = Dict("root", r, "gamma", gamma, "anomaly", anomaly, "nick", nick, "installer", up, "startMode", mode, "uiScale", uiScaleCur, "uiScalePending", uiScalePending, "renderer", rend, "rendererLabel", rend.Length > 0 ? rend : RendererAuto, "renderers", titles.ToArray());
             p.Data["role"] = role; p.Data["roleOk"] = roleOk;
-            p.Keys = "[↑↓] Выбор   [Enter] Выбрать   [E] Ник   [M] Переехать   [U] Проверить обновления   [S] Режим запуска   [R] Рендер   [H] Хост   [F] Друг   [Esc] Назад";
+            p.Keys = "[↑↓] Выбор   [Enter] Выбрать   [E] Ник   [M] Переехать   [U] " + (friendU ? "Обновиться от хоста   [G] Обновить установщик с GitHub" : "Проверить обновления") + "   [S] Режим запуска   [R] Рендер   [H] Хост   [F] Друг   [Esc] Назад";
             string[] dirs = { r, gamma, anomaly };
             p.OnEnter = delegate (int i)
             {
@@ -282,6 +285,18 @@ namespace GammaCoop
             p.Hot[ConsoleKey.E] = delegate () { EditNick(r); };
             p.Hot[ConsoleKey.M] = delegate () { StartMove(r); };
             p.Hot[ConsoleKey.U] = delegate () { UpdateKey(); };
+            if (friendU)
+            {
+                p.Hot[ConsoleKey.G] = delegate () { GitHubKey(); };
+                p.Tick = delegate ()   // the quiet look at the host finished: the row says what it found
+                {
+                    if (hostVer == shownVer) return;
+                    shownVer = hostVer;
+                    Dictionary<string, object> up2 = UpSettingsData(r);
+                    p.Items[5] = UpSettingsLine(up2);
+                    p.Data["installer"] = up2;
+                };
+            }
             p.Hot[ConsoleKey.S] = delegate () { ToggleStartMode(r); };
             p.Hot[ConsoleKey.R] = delegate () { ShowRendererPick(r); };
             p.Hot[ConsoleKey.H] = delegate () { if (roleOk) SetRole(r, "host"); else SetMsg("Сначала установи игру", CWarn, 5); };

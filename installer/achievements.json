@@ -13,7 +13,9 @@
     { "id": "stalker", "title": "Одиночки" },
     { "id": "csky", "title": "Чистое Небо" },
     { "id": "ecolog", "title": "Учёные" },
-    { "id": "army", "title": "Военные" }
+    { "id": "army", "title": "Военные" },
+    { "id": "hunt", "title": "Охота" },
+    { "id": "life", "title": "Быт" }
   ],
   "items": [
     { "id": "sync_clean", "group": "launcher", "title": "Синхронисты", "desc": "10 сессий подряд без конфликтов модов", "stat": "sync_clean_best", "goal": 10, "secret": false },
@@ -76,6 +78,31 @@
 
     { "id": "lab_assistant", "group": "ecolog", "title": "Лаборант", "desc": "Сдать 50 артефактов или 30 частей мутантов", "stat": "game.ecolog_delivered", "goal": 50, "secret": false, "icon": "ach/lab_assistant.png" },
 
-    { "id": "charter", "group": "army", "title": "Устав", "desc": "Убить 100 сталкеров и бандитов, ни одного военного", "stat": "game.army_clean_kills", "goal": 100, "secret": false, "icon": "ach/charter.png" }
+    { "id": "charter", "group": "army", "title": "Устав", "desc": "Убить 100 сталкеров и бандитов, ни одного военного", "stat": "game.army_clean_kills", "goal": 100, "secret": false, "icon": "ach/charter.png" },
+
+    { "id": "dont_leave", "group": "team", "title": "Не бросай своих", "desc": "Поднять друга после нокаута 10 раз", "stat": "game.revives", "goal": 10, "secret": false },
+    { "id": "shoulder", "group": "team", "title": "Плечом к плечу", "desc": "10 часов в коопе вместе с друзьями", "stat": "game.coop_hours_total", "goal": 10, "secret": false },
+    { "id": "old_guard", "group": "team", "title": "Старая гвардия", "desc": "50 часов в коопе вместе с друзьями", "stat": "game.coop_hours_total", "goal": 50, "secret": false },
+    { "id": "full_squad", "group": "team", "title": "Полный сквад", "desc": "Играть втроём одновременно", "stat": "game.full_squad", "goal": 1, "secret": false },
+    { "id": "chimerologist", "group": "hunt", "title": "Химеролог", "desc": "Убить 5 химер", "stat": "game.chimera_kills", "goal": 5, "secret": false },
+    { "id": "brainer", "group": "hunt", "title": "Мозгоправ", "desc": "Убить контролёра", "stat": "game.controller_kills", "goal": 1, "secret": false },
+    { "id": "big_guy", "group": "hunt", "title": "Большой парень", "desc": "Убить псевдогиганта", "stat": "game.gigant_kills", "goal": 1, "secret": false },
+    { "id": "shooter", "group": "hunt", "title": "Стрелок", "desc": "100 убийств в голову", "stat": "game.headshot_kills", "goal": 100, "secret": false },
+    { "id": "quiet_hour", "group": "hunt", "title": "Тихий час", "desc": "25 убийств ножом", "stat": "game.knife_kills", "goal": 25, "secret": false },
+    { "id": "zone_sniper", "group": "hunt", "title": "Снайпер Зоны", "desc": "Убить врага с расстояния больше 200 м", "stat": "game.sniper_200", "goal": 1, "secret": false },
+    { "id": "underground", "group": "zone", "title": "Подземелья", "desc": "Побывать во всех лабораториях: X-18, X-16, X-8, X-19, Агропром и Юпитер", "stat": "game.labs_visited", "goal": 6, "secret": false },
+    { "id": "northerner", "group": "zone", "title": "Северянин", "desc": "Дойти до Радара", "stat": "game.radar_reached", "goal": 1, "secret": false },
+    { "id": "survived", "group": "zone", "title": "Пережил", "desc": "Пережить выброс", "stat": "game.emissions_survived", "goal": 1, "secret": false },
+    { "id": "weatherman", "group": "zone", "title": "Синоптик", "desc": "Пережить 10 выбросов", "stat": "game.emissions_survived", "goal": 10, "secret": false },
+    { "id": "old_stalker", "group": "zone", "title": "Старый сталкер", "desc": "Пережить 50 выбросов", "stat": "game.emissions_survived", "goal": 50, "secret": false },
+    { "id": "hundred_grams", "group": "life", "title": "Сто грамм", "desc": "Выпить 100 бутылок водки", "stat": "game.vodka_uses", "goal": 100, "secret": false },
+    { "id": "smoker", "group": "life", "title": "Курилка", "desc": "Выкурить 200 сигарет", "stat": "game.cigarette_uses", "goal": 200, "secret": false },
+    { "id": "stew_man", "group": "life", "title": "Тушёнщик", "desc": "Съесть 50 банок консервов", "stat": "game.canned_uses", "goal": 50, "secret": false },
+    { "id": "field_surgeon", "group": "life", "title": "Полевой хирург", "desc": "Использовать 100 аптечек и бинтов", "stat": "game.heal_uses", "goal": 100, "secret": false },
+    { "id": "millionaire", "group": "money", "title": "Миллионер", "desc": "Иметь при себе 1 000 000 RU", "stat": "game.money_max", "goal": 1000000, "secret": false },
+    { "id": "headhunter", "group": "killer", "title": "Охотник за головами", "desc": "Выполнить 25 заказов на убийство", "stat": "game.contracts_done", "goal": 25, "secret": false },
+    { "id": "suicide", "group": "team", "title": "Самоубийца", "desc": "Умереть от своей гранаты", "stat": "game.self_grenade", "goal": 1, "secret": true },
+    { "id": "forced_sober", "group": "life", "title": "Трезвенник поневоле", "desc": "Выпить водку при полном здоровье 20 раз", "stat": "game.vodka_full_hp", "goal": 20, "secret": true },
+    { "id": "last_hero", "group": "team", "title": "Последний герой", "desc": "Все друзья в нокауте, а ты выжил", "stat": "game.last_hero", "goal": 1, "secret": true }
   ]
 }

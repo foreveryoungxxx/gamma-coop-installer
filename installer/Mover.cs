@@ -916,7 +916,7 @@ namespace GammaCoop
                 simMoveSteps.Add(under ? "copyApp+spawn" : "run");
                 MoveReport rep = new MoveReport();
                 rep.Mode = j.Mode; rep.OldDeleted = j.Mode == "copy";
-                rep.FixedFiles.Add("ModOrganizer.ini"); rep.FixedLinks.Add("GAMMA Coop.lnk");
+                rep.FixedFiles.Add("ModOrganizer.ini"); rep.FixedLinks.Add(Engine.GameLnkName);
                 j.State = "done";
                 ShowMoveDone(rep, j);
                 return;

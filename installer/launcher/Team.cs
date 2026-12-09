@@ -185,6 +185,15 @@ static class TeamCheck
 // a stale file (game closed / on the menu) means "unknown" = an empty detail
 static class GameStatus
 {
+    // what goes to the team: the game detail (only while inGame) + our own recent unlocks (detail["ach"], whenever there are any)
+    public static Dictionary<string, object> Detail(string root, bool inGame)
+    {
+        Dictionary<string, object> r = inGame ? Detail(root) : new Dictionary<string, object>();
+        Dictionary<string, object> a = CleanAch(Achievements.PublicAch(root));
+        if (a != null) r["ach"] = a;
+        return r;
+    }
+
     public static Dictionary<string, object> Detail(string root)
     {
         Dictionary<string, object> r = new Dictionary<string, object>();
@@ -207,12 +216,55 @@ static class GameStatus
     }
 
     // the shape that travels over the network: level + Russian names are filled in here, everything clipped
-    public static Dictionary<string, object> Clean(Dictionary<string, object> d)
+    public static Dictionary<string, object> Clean(Dictionary<string, object> d) { return Clean(d, true); }
+
+    // game = false keeps only "ach" (the player is not in the game, but his unlocks still travel)
+    public static Dictionary<string, object> Clean(Dictionary<string, object> d, bool game)
     {
         Dictionary<string, object> r = new Dictionary<string, object>();
         if (d == null) return r;
+        if (game) CleanGame(d, r);
+        Dictionary<string, object> a = CleanAch(d.ContainsKey("ach") ? d["ach"] as Dictionary<string, object> : null);
+        if (a != null) r["ach"] = a;
+        return r;
+    }
+
+    public static long Lng(object o)
+    {
+        long v;
+        return o != null && long.TryParse(Convert.ToString(o, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : 0;
+    }
+
+    // {"seq": n, "recent": [{"seq","id","title","desc","secret"} x <= 5]}; null when empty or malformed
+    static Dictionary<string, object> CleanAch(Dictionary<string, object> a)
+    {
+        if (a == null) return null;
+        long seq = Lng(a.ContainsKey("seq") ? a["seq"] : null);
+        System.Collections.IEnumerable en = a.ContainsKey("recent") ? a["recent"] as System.Collections.IEnumerable : null;
+        if (seq <= 0 || seq > 100000 || en == null || a["recent"] is string) return null;
+        List<object> recent = new List<object>();
+        foreach (object o in en)
+        {
+            Dictionary<string, object> d = o as Dictionary<string, object>;
+            if (d == null) continue;
+            string id = TeamNode.Clean(SyncNet.Str(d, "id"), 40), title = TeamNode.Clean(SyncNet.Str(d, "title"), 80);
+            long s = Lng(d.ContainsKey("seq") ? d["seq"] : null);
+            if (id.Length == 0 || title.Length == 0 || s <= 0 || s > 100000) continue;
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            r["seq"] = s; r["id"] = id; r["title"] = title; r["desc"] = TeamNode.Clean(SyncNet.Str(d, "desc"), 200);
+            r["secret"] = d.ContainsKey("secret") && d["secret"] is bool && (bool)d["secret"];
+            recent.Add(r);
+            if (recent.Count >= 5) break;
+        }
+        Dictionary<string, object> res = new Dictionary<string, object>();
+        res["seq"] = seq; res["recent"] = recent;
+        return res;
+    }
+
+    static void CleanGame(Dictionary<string, object> d, Dictionary<string, object> r)
+    {
         string level = TeamNode.Clean(SyncNet.Str(d, "level"), 40), fac = TeamNode.Clean(SyncNet.Str(d, "faction"), 24);
-        if (level.Length == 0 && fac.Length == 0) return r;
+        if (level.Length == 0 && fac.Length == 0) return;
         string ln, fn;
         if (!Launcher.Locations.TryGetValue(level, out ln)) ln = TeamNode.Clean(SyncNet.Str(d, "levelName"), 48);
         if (ln.Length == 0) ln = level;
@@ -222,7 +274,6 @@ static class GameStatus
         r["level"] = level; r["levelName"] = ln; r["faction"] = fac; r["factionName"] = fn;
         r["hp"] = hp < 0 ? -1 : (int)Math.Min(100, Math.Round(hp));
         r["invictus"] = d.ContainsKey("invictus") && d["invictus"] is bool && (bool)d["invictus"];
-        return r;
     }
 }
 
@@ -586,7 +637,8 @@ class TeamNode
             string st = Clean(Str(d, "status"), 8);
             m.Status = st == "mo2" || st == "game" ? st : "idle";
             m.App = Clean(Str(d, "app"), 32); m.BuildId = Clean(Str(d, "buildId"), 64);
-            m.Detail = m.Status == "game" ? GameStatus.Clean(d.ContainsKey("detail") ? d["detail"] as Dictionary<string, object> : null) : new Dictionary<string, object>();
+            m.Detail = GameStatus.Clean(d.ContainsKey("detail") ? d["detail"] as Dictionary<string, object> : null, m.Status == "game");
+            ObserveAch(m.Nick, m.Detail);
             string hash = Clean(Str(d, "reportHash"), 64);
             bool need = false;
             Dictionary<string, object> rep = d.ContainsKey("report") ? CleanReport(d["report"]) : null;
@@ -600,12 +652,35 @@ class TeamNode
             r["team"] = teamName; r["hostNick"] = hostNick; r["hostBuildId"] = hostBuild;
             if (need) r["needReport"] = true;
             List<object> roster = new List<object>();
-            roster.Add(RosterEntry(hostNick, hostStatus, true, AppInfo.Version, HostCounts(hostDrift), hostStatus == "game" ? GameStatus.Detail(root) : null));
+            roster.Add(RosterEntry(hostNick, hostStatus, true, AppInfo.Version, HostCounts(hostDrift), GameStatus.Detail(root, hostStatus == "game")));
             foreach (Mem x in members)
                 if (x.State == "member") roster.Add(RosterEntry(x.Nick, x.Status, Online(x), x.App, x.Counts, Online(x) ? x.Detail : null));
             r["roster"] = roster;
             return SyncNet.Js.Serialize(r);
         }
+    }
+
+    // other members' unlocks -> popups. The first sight of a member (since this process started) is only a baseline; never for ourselves.
+    readonly Dictionary<string, long> achSeen = new Dictionary<string, long>();
+
+    void ObserveAch(string nick, Dictionary<string, object> detail)
+    {
+        try
+        {
+            if (nick == null || nick.Length == 0 || detail == null || nick == Nick()) return;
+            Dictionary<string, object> a = detail.ContainsKey("ach") ? detail["ach"] as Dictionary<string, object> : null;
+            long seq = a != null ? GameStatus.Lng(a["seq"]) : 0, seen;
+            List<Dictionary<string, object>> fresh = new List<Dictionary<string, object>>();
+            lock (achSeen)
+            {
+                if (!achSeen.TryGetValue(nick, out seen) || seq < seen) { achSeen[nick] = seq; return; }
+                if (seq == seen) return;
+                achSeen[nick] = seq;
+                foreach (object o in (List<object>)a["recent"]) { Dictionary<string, object> it = (Dictionary<string, object>)o; if (GameStatus.Lng(it["seq"]) > seen) fresh.Add(it); }
+            }
+            if (fresh.Count > 0) { Achievements.NotifyFriend(root, nick, fresh); log("team: " + nick + " unlocked " + fresh.Count + " achievement(s)"); }
+        }
+        catch (Exception) { }
     }
 
     static bool Online(Mem m) { return (DateTime.UtcNow - m.LastSeen).TotalSeconds < 45; }
@@ -703,7 +778,7 @@ class TeamNode
                 if (hp == null) { lock (lk) meState = "unreachable"; return; }
                 Dictionary<string, object> b = new Dictionary<string, object>();
                 b["id"] = myId; b["nick"] = Nick(); b["app"] = AppInfo.Version; b["buildId"] = SyncClient.InstalledId(root); b["status"] = Status();
-                if ((string)b["status"] == "game") b["detail"] = GameStatus.Detail(root);
+                b["detail"] = GameStatus.Detail(root, (string)b["status"] == "game");
                 string hash = "";
                 if (rep != null)
                 {
@@ -736,7 +811,13 @@ class TeamNode
                 if (meState != "member" || (hb.Length > 0 && hb != lastHostBuild)) trigger = true;
                 lastHostBuild = hb;
                 meState = "member"; meTeam = Clean(Str(r, "team"), 48); meHostNick = Clean(Str(r, "hostNick"), 32);
-                meRoster = CleanRoster(r.ContainsKey("roster") ? r["roster"] : null);
+                List<object> cr = CleanRoster(r.ContainsKey("roster") ? r["roster"] : null);
+                meRoster = cr;
+                foreach (object o in cr)
+                {
+                    Dictionary<string, object> re = (Dictionary<string, object>)o;
+                    if (re["online"] is bool && (bool)re["online"]) ObserveAch(Str(re, "nick"), re["detail"] as Dictionary<string, object>);
+                }
                 bool need = r.ContainsKey("needReport") && r["needReport"] is bool && (bool)r["needReport"];
                 acceptedHash = need ? "" : sentHash;
             }
@@ -1052,6 +1133,16 @@ static class TeamTest
         File.WriteAllBytes(full, B(text));
     }
 
+    static List<Dictionary<string, object>> NotifyItems(string root)
+    {
+        List<Dictionary<string, object>> l = new List<Dictionary<string, object>>();
+        string f = Achievements.NotifyFile(root);
+        if (!File.Exists(f)) return l;
+        Dictionary<string, object> d = SyncNet.Js.DeserializeObject(File.ReadAllText(f, Encoding.UTF8)) as Dictionary<string, object>;
+        foreach (object o in (System.Collections.IList)d["items"]) l.Add((Dictionary<string, object>)o);
+        return l;
+    }
+
     static int FreePort()
     {
         System.Net.Sockets.TcpListener tl = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
@@ -1170,6 +1261,46 @@ static class TeamTest
             Check(S(dt, "level") == "l01_escape" && S(dt, "levelName") == "Кордон" && S(dt, "faction") == "stalker" && S(dt, "factionName") == "Одиночка" && S(dt, "hp") == "87" && S(dt, "invictus") == "True", "detail: " + SyncNet.Js.Serialize(dt));
             friendInGame = false;
             fn.KnockNow();
+
+            // 1c. "a friend got an achievement": unlocks travel in detail["ach"] and become who-popups in the other side's gc_notify.json
+            string defs = "{\"version\":1,\"groups\":[{\"id\":\"a\",\"title\":\"A\"}],\"items\":[{\"id\":\"l1\",\"group\":\"a\",\"title\":\"First\",\"desc\":\"d1\",\"stat\":\"launches\",\"goal\":1,\"secret\":false},"
+                + "{\"id\":\"l2\",\"group\":\"a\",\"title\":\"Second\",\"desc\":\"d2\",\"stat\":\"launches\",\"goal\":2,\"secret\":true}]}";
+            Put(host + @"\GAMMA Coop\app\installer\achievements.json", defs);
+            Put(friend + @"\GAMMA Coop\app\installer\achievements.json", defs);
+            fn.KnockNow();   // both sides have seen each other with no unlocks (baseline 0)
+            Check(NotifyItems(host).Count == 0 && NotifyItems(friend).Count == 0, "notify files must start empty");
+            Achievements.Launched(friend);   // the friend unlocks l1
+            fn.KnockNow();
+            List<Dictionary<string, object>> hi = NotifyItems(host);
+            Check(hi.Count == 1 && S(hi[0], "who") == "Friend" && S(hi[0], "id") == "l1" && S(hi[0], "title") == "First" && S(hi[0], "desc") == "d1", "host popup for the friend's unlock: " + SyncNet.Js.Serialize(hi));
+            fn.KnockNow(); fn.KnockNow();
+            Check(NotifyItems(host).Count == 1, "host popup repeated");
+            List<Dictionary<string, object>> fi = NotifyItems(friend);
+            Check(fi.Count == 1 && S(fi[0], "id") == "l1" && !fi[0].ContainsKey("who"), "friend got a popup for himself or lost the own one: " + SyncNet.Js.Serialize(fi));
+            Achievements.Launched(host);   // the host unlocks l1; the friend sees it in the roster
+            fn.KnockNow();
+            fi = NotifyItems(friend);
+            Check(fi.Count == 2 && S(fi[1], "who") == "Katana_Test" && S(fi[1], "id") == "l1", "friend popup for the host's unlock: " + SyncNet.Js.Serialize(fi));
+            hi = NotifyItems(host);
+            Check(hi.Count == 2 && !hi[1].ContainsKey("who") && S(hi[1], "id") == "l1", "host got a popup for himself: " + SyncNet.Js.Serialize(hi));
+            // a new nick = a member seen for the first time: baseline only; the next unlock pops up under the new nick
+            File.WriteAllText(Path.Combine(friend, @"GAMMA Coop\launcher.json"), "{\"host\":\"127.0.0.1:" + hp + "\",\"nick\":\"Friend2\"}", new UTF8Encoding(false));
+            fn.KnockNow();
+            Check(NotifyItems(host).Count == 2, "first sight of a member must not pop up");
+            Achievements.Launched(friend);   // l2 (secret)
+            fn.KnockNow();
+            hi = NotifyItems(host);
+            Check(hi.Count == 3 && S(hi[2], "who") == "Friend2" && S(hi[2], "id") == "l2" && hi[2]["secret"] is bool && (bool)hi[2]["secret"], "host popup for l2: " + SyncNet.Js.Serialize(hi));
+            Check(NotifyItems(friend).Count == 3 && !NotifyItems(friend)[2].ContainsKey("who"), "friend own l2 popup");
+            File.WriteAllText(Path.Combine(friend, @"GAMMA Coop\launcher.json"), "{\"host\":\"127.0.0.1:" + hp + "\",\"nick\":\"Friend\"}", new UTF8Encoding(false));
+            fn.KnockNow();
+            // junk in detail["ach"] never gets through
+            Dictionary<string, object> junk = new Dictionary<string, object>();
+            junk["ach"] = SyncNet.Js.DeserializeObject("{\"seq\":3,\"recent\":[{\"seq\":3,\"id\":\"x\",\"title\":\"" + new string('t', 500) + "\",\"desc\":\"d\",\"evil\":1},{\"id\":\"\"},7,{\"seq\":4,\"id\":\"a\",\"title\":\"b\"},{\"seq\":5,\"id\":\"a\",\"title\":\"b\"},{\"seq\":6,\"id\":\"a\",\"title\":\"b\"},{\"seq\":7,\"id\":\"a\",\"title\":\"b\"},{\"seq\":8,\"id\":\"a\",\"title\":\"b\"}],\"extra\":1}");
+            junk["other"] = "x";
+            Dictionary<string, object> jc = GameStatus.Clean(junk, false);
+            System.Collections.IList jr = (System.Collections.IList)((Dictionary<string, object>)jc["ach"])["recent"];
+            Check(jc.Count == 1 && ((Dictionary<string, object>)jc["ach"]).Count == 2 && jr.Count == 5 && S((Dictionary<string, object>)jr[0], "title").Length == 80 && ((Dictionary<string, object>)jr[0]).Count == 5, "ach clean: " + SyncNet.Js.Serialize(jc));
 
             // 2. the conflict check
             fn.CheckNow();

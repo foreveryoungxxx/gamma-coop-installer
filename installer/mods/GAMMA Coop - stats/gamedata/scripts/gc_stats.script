@@ -101,6 +101,14 @@ local function parse_json(s)
 				local n = string.sub(s, pos + 1, pos + 1)
 				if n == "n" then c = "\n" elseif n == "t" then c = "\t" else c = n end
 				pos = pos + 2
+				if n == "u" then
+					-- \uXXXX (BMP only) -> UTF-8
+					local cp = tonumber(string.sub(s, pos, pos + 3), 16) or 63
+					pos = pos + 4
+					if cp < 128 then c = string.char(cp)
+					elseif cp < 2048 then c = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+					else c = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+				end
 			else
 				pos = pos + 1
 			end
@@ -128,6 +136,20 @@ local function parse_json(s)
 				local d = string.sub(s, pos, pos)
 				pos = pos + 1
 				if d == "}" then break end
+				if d ~= "," then error(", expected at " .. pos) end
+			end
+			return t
+		elseif c == "[" then
+			local t = {}
+			pos = pos + 1
+			ws()
+			if string.sub(s, pos, pos) == "]" then pos = pos + 1 return t end
+			while true do
+				t[#t + 1] = val()
+				ws()
+				local d = string.sub(s, pos, pos)
+				pos = pos + 1
+				if d == "]" then break end
 				if d ~= "," then error(", expected at " .. pos) end
 			end
 			return t
@@ -214,11 +236,14 @@ local PUBLIC_NUM = {
 	"mutant_species_done", "emissions_survived", "psi_storms_survived", "artifact_kinds",
 	"contracts_done", "contract_money", "bandit_best_hour_ru", "bodies_looted",
 	"dolg_mutant_kills", "freedom_herb_uses", "stalker_tasks", "emissions_survived_csky",
-	"army_clean_kills",
+	"army_clean_kills", "coop_hours_total", "chimera_kills", "controller_kills", "gigant_kills",
+	"headshot_kills", "knife_kills", "labs_visited", "vodka_uses", "cigarette_uses", "canned_uses",
+	"heal_uses", "vodka_full_hp", "money_max",
 }
 local PUBLIC_FLAG = {
 	"early_death", "friendly_grenade", "team_all_paid", "overweight_walk",
 	"no_armor_location", "monolith_reached_chaes", "monolith_no_faction_change", "artem_chance",
+	"full_squad", "sniper_200", "radar_reached", "self_grenade", "last_hero",
 }
 local INTERNAL_MAPS = {
 	"runs", "burned", "won", "levels", "species", "kinds", "friend_secs", "paid", "mon_left",
@@ -237,6 +262,7 @@ local function ensure_loaded()
 	end
 	for _, k in ipairs(INTERNAL_MAPS) do if type(I[k]) ~= "table" then I[k] = {} end end
 	if type(I.army_clean) ~= "number" then I.army_clean = 0 end
+	if type(I.coop_secs) ~= "number" then I.coop_secs = 0 end
 	if type(I.last_give) ~= "number" then I.last_give = os.time() end -- streak starts at first start
 	loaded = true
 	dirty = true
@@ -375,14 +401,66 @@ local function check_invictus()
 end
 
 -- ------------------------------------------------------------ kill hooks
+-- Last hit I dealt per victim id (recorded in npc/monster_on_before_hit): head bone, knife, distance.
+-- Used on the victim's death when the hit was no older than KILL_HIT_MS.
+local KILL_HIT_MS = 3000
+local last_hits, last_hits_n = {}, 0
+
+local function hit_bone_is_head(obj, bone_id)
+	local ok, name = pcall(function() return obj:bone_name(bone_id) end)
+	if ok and type(name) == "string" and name ~= "" then
+		name = string.lower(name)
+		return (string.find(name, "head", 1, true) or string.find(name, "jaw", 1, true)
+			or string.find(name, "eye", 1, true) or string.find(name, "neck", 1, true)) and true or false
+	end
+	return tonumber(bone_id) == 15   -- bip01_head of the human skeleton (GBOOBS bone table)
+end
+
+local function record_my_hit(obj, s_hit, bone_id)
+	if not (obj and s_hit and s_hit.draftsman and db.actor) then return end
+	if s_hit.draftsman:id() ~= (AC_ID or 0) then return end
+	local id = obj:id()
+	if id == (AC_ID or 0) then return end
+	local fire = hit and s_hit.type == hit.fire_wound
+	local sec = ""
+	if s_hit.weapon_id and s_hit.weapon_id ~= 0 then
+		local w = level.object_by_id(s_hit.weapon_id)
+		sec = w and w:section() or ""
+	elseif hit and s_hit.type == hit.wound then
+		local w = db.actor:active_item()
+		sec = w and w:section() or ""
+	end
+	if last_hits_n > 200 then last_hits, last_hits_n = {}, 0 end
+	if not last_hits[id] then last_hits_n = last_hits_n + 1 end
+	last_hits[id] = {
+		t = time_global(),
+		head = fire and hit_bone_is_head(obj, bone_id) or false,
+		knife = string.find(sec, "^wpn_knife") and true or false,
+		dist = fire and obj:position():distance_to(db.actor:position()) or 0,
+	}
+end
+
+local function hit_stats_on_kill(victim)
+	local h = last_hits[victim:id()]
+	last_hits[victim:id()] = nil
+	if not h or time_global() - h.t > KILL_HIT_MS then return end
+	if h.head then bump(S, "headshot_kills", 1) end
+	if h.knife then bump(S, "knife_kills", 1) end
+	if h.dist > 200 then setflag("sniper_200") end
+end
+
 local function on_kill(victim, who, mutant)
 	if not (victim and who) then return end
 	if who:id() ~= (AC_ID or 0) then return end   -- only my own kills (avatar killers ignored)
 	if is_dummy(victim:id()) then return end
 	local fac = actor_fac()
+	pcall(hit_stats_on_kill, victim)
 	if mutant then
 		bump(S, "mutant_kills", 1)
 		local sec = victim:section()
+		if string.find(sec, "^m_chimera") then bump(S, "chimera_kills", 1)
+		elseif string.find(sec, "^m_controller") then bump(S, "controller_kills", 1)
+		elseif string.find(sec, "^m_gigant") then bump(S, "gigant_kills", 1) end
 		local ok, kind = pcall(function() return ini_sys:r_string_ex(sec, "kind") end)
 		if not ok or not kind or kind == "" then kind = sec end
 		I.species[kind] = (I.species[kind] or 0) + 1
@@ -460,10 +538,23 @@ local function dragon_eye_on_belt()
 	return found
 end
 
+local last_self_expl_ms = -100000
 local function on_actor_before_hit(s_hit, bone_id, flags)
 	if not (s_hit and db.actor and hit and s_hit.type == hit.explosion) then return end
 	last_expl_ms = time_global()
 	last_expl_eye = dragon_eye_on_belt()
+	-- own grenade (UNVERIFIED): explosion whose draftsman is me and no Dragon's Eye on the belt
+	if not last_expl_eye and s_hit.draftsman and s_hit.draftsman:id() == (AC_ID or 0) then
+		last_self_expl_ms = time_global()
+	end
+end
+
+local function check_self_grenade()
+	if time_global() - last_self_expl_ms <= EXPLOSION_DEATH_MS then
+		setflag("self_grenade")
+		last_self_expl_ms = -100000
+		flush(true)
+	end
 end
 
 local function check_artem_chance(why)
@@ -478,6 +569,7 @@ end
 -- ----------------------------------------------------------- death / revive
 local function on_actor_before_death()
 	check_artem_chance("actor_on_before_death")
+	pcall(check_self_grenade)
 	-- Under xrRazom a real death is reported via on_wounded_exit(reason 2); use this
 	-- callback only when there is no coop session (solo / xrRazom absent).
 	if G("XrrSessionActive") then return end
@@ -488,7 +580,10 @@ local function wounded_exit_hook(reason)
 	if reason == 2 then burn_run("wounded_exit 2") end
 end
 
+local down_peers = {}   -- nick -> true while a friend is knocked down (on_peer_wounded / on_peer_recovered)
+
 local function peer_recovered_hook(nick, rescuer, reason)
+	if nick then down_peers[nick] = nil end
 	if reason == 2 then
 		burn_run("peer died: " .. tostring(nick))
 	elseif reason == 0 and rescuer and rescuer ~= "" and rescuer == my_nick() then
@@ -602,8 +697,20 @@ end
 -- Herb / booze section patterns: UNVERIFIED guess, adjust after checking real sections.
 local HERB_PATTERNS = { "^vodka", "^joint", "herb", "booze", "^beer", "^wine", "^cognac" }
 local function on_item_use(obj)
-	if not obj or actor_fac() ~= "freedom" then return end
+	if not obj then return end
 	local sec = obj:section()
+	-- GAMMA item sections (checked in the configs): vodka / vodka2 / vodka_quality, cigar* / cigarettes*
+	-- (the dropper_* ones are other items), conserva + tushonka, medkit* + bandage* / bio_bandage
+	if string.find(sec, "^vodka") then
+		bump(S, "vodka_uses", 1)
+		local ok, hp = pcall(function() return db.actor.health end)
+		if ok and hp and hp >= 0.98 then bump(S, "vodka_full_hp", 1) end
+	elseif string.find(sec, "^cigar") then bump(S, "cigarette_uses", 1)
+	elseif sec == "conserva" or string.find(sec, "^tushonka") then bump(S, "canned_uses", 1)
+	elseif string.find(sec, "^medkit") or string.find(sec, "^bandage") or string.find(sec, "^bio_bandage") then
+		bump(S, "heal_uses", 1)
+	end
+	if actor_fac() ~= "freedom" then return end
 	for _, p in ipairs(HERB_PATTERNS) do
 		if string.find(sec, p) then
 			bump(S, "freedom_herb_uses", 1)
@@ -611,6 +718,10 @@ local function on_item_use(obj)
 		end
 	end
 end
+
+-- GAMMA lab levels (ANOMALY\gamedata\levels): X-18, X-16, X-8, X-19 (Radar bunker), Agroprom and Jupiter undergrounds.
+-- There is no separate X-10 level in GAMMA.
+local LAB_LEVELS = { "l04u_labx18", "l08u_brainlab", "labx8", "l10u_bunker", "l03u_agr_underground", "jupiter_underground" }
 
 local function level_check()
 	local lvl = level.name()
@@ -620,6 +731,10 @@ local function level_check()
 		S.locations_visited = count_keys(I.levels)
 		dirty = true
 	end
+	local labs = 0
+	for _, l in ipairs(LAB_LEVELS) do if I.levels[l] then labs = labs + 1 end end
+	setmax(S, "labs_visited", labs)
+	if lvl == "l10_radar" then setflag("radar_reached") end
 	if I.cur_level ~= lvl then
 		-- left a level: it counts as "no armor" if never wore armor there and stayed long enough
 		if I.cur_level and I.cur_noarmor == 1 and os.time() - (I.cur_since or os.time()) >= NO_ARMOR_MIN_SECS then
@@ -662,6 +777,201 @@ local function write_status()
 	end
 end
 
+-- ------------------------------------------- achievement popups (launcher -> game)
+-- The launcher appends unlocked achievements to <savedgames>\gc_notify.json:
+-- {"seq":N,"items":[{"seq":n,"title":"...","desc":"...","secret":true|false}]} (UTF-8, last 20).
+-- Shown as a PDA news tip with db.actor:give_game_news (caption, text, icon, delay, show ms, type) - the call
+-- GAMMA mods use for custom texts - plus the PDA news sound the same mods play. On the first read after the
+-- game starts the current seq is only taken as already shown (old items do not pop up after a restart).
+local NOTIFY_FILE = "gc_notify.json"
+local NEWS_ICON = "ui_inGame2_Hero"
+local notify_seq = nil
+local rus_cache = nil
+
+local function is_rus()
+	if rus_cache == nil then
+		local ok, v = pcall(function()
+			local ini = G("ini_sys") or ini_file("system.ltx")
+			if ini.r_string_ex then return ini:r_string_ex("string_table", "language") end
+			return ini:r_string("string_table", "language")
+		end)
+		rus_cache = (ok and v == "rus") and 1 or 0
+	end
+	return rus_cache == 1
+end
+
+-- the game's Russian text is Windows-1251, the launcher writes UTF-8
+local function u8_to_1251(s)
+	s = string.gsub(s, "[\208\209][\128-\191]", function(c)
+		local a, b = string.byte(c, 1, 2)
+		local cp = (a - 192) * 64 + (b - 128)
+		if cp >= 1040 and cp <= 1103 then return string.char(cp - 848) end
+		if cp == 1025 then return "\168" end
+		if cp == 1105 then return "\184" end
+		return "?"
+	end)
+	s = string.gsub(s, "\194\171", "\171")
+	s = string.gsub(s, "\194\187", "\187")
+	s = string.gsub(s, "\226\128\148", "\151")
+	s = string.gsub(s, "\226\128\147", "\150")
+	s = string.gsub(s, "\226\132\150", "\185")
+	return s
+end
+
+-- who = nickname of a friend who unlocked it (nil = my own achievement)
+local function show_achievement(title, desc, delay, who)
+	local cap, txt
+	if is_rus() then
+		if who then
+			-- "Друг получил достижение"
+			cap = u8_to_1251("\208\148\209\128\209\131\208\179 \208\191\208\190\208\187\209\131\209\135\208\184\208\187 \208\180\208\190\209\129\209\130\208\184\208\182\208\181\208\189\208\184\208\181")
+			txt = u8_to_1251(who .. ": " .. title) .. "\\n" .. u8_to_1251(desc)
+		else
+			-- "Достижение получено"
+			cap = u8_to_1251("\208\148\208\190\209\129\209\130\208\184\208\182\208\181\208\189\208\184\208\181 \208\191\208\190\208\187\209\131\209\135\208\181\208\189\208\190")
+			txt = u8_to_1251(title) .. "\\n" .. u8_to_1251(desc)
+		end
+	elseif who then
+		cap = "Friend unlocked an achievement"
+		txt = who .. ": see the GAMMA Coop launcher"
+	else
+		cap = "Achievement unlocked"
+		txt = "See the GAMMA Coop launcher"
+	end
+	db.actor:give_game_news(cap, txt, NEWS_ICON, delay, 8000, 0)
+end
+
+local function play_news_sound()
+	local snd = G("xr_sound")
+	if snd and snd.set_sound_play then pcall(snd.set_sound_play, G("AC_ID") or 0, "pda_news") end
+end
+
+-- ---------------------------------------- in-game achievements (without the launcher)
+-- Defs: <game root>\GAMMA Coop\app\installer\achievements.json. Every def whose stat is "game.<key>" is compared with
+-- the script's own counters (dot path into nested tables, flags are 1). Shown ids live in I.ach_shown. The very first
+-- run only marks what is already met (old progress must not spam). Missing / broken file = feature silently off.
+local ach_defs = nil
+
+local function game_root()
+	local full = string.gsub(path_of(""), "/", "\\")
+	local low = string.lower(full)
+	for _, m in ipairs({ "\\anomaly\\appdata\\savedgames", "\\gamma\\overwrite\\appdata\\savedgames" }) do
+		local i = string.find(low, m, 1, true)
+		if i then return string.sub(full, 1, i - 1) end
+	end
+	return nil
+end
+
+local function load_ach_defs()
+	local root = game_root()
+	if not root then return end
+	local raw = read_all(root .. "\\GAMMA Coop\\app\\installer\\achievements.json")
+	if not raw or raw == "" then return end
+	if string.sub(raw, 1, 3) == "\239\187\191" then raw = string.sub(raw, 4) end
+	local ok, d = pcall(parse_json, raw)
+	if not ok or type(d) ~= "table" or type(d.items) ~= "table" then return end
+	local defs = {}
+	for _, it in ipairs(d.items) do
+		if type(it) == "table" and type(it.id) == "string" and type(it.stat) == "string"
+			and string.sub(it.stat, 1, 5) == "game." and tonumber(it.goal) then
+			defs[#defs + 1] = { id = it.id, path = string.sub(it.stat, 6), goal = tonumber(it.goal),
+				title = tostring(it.title or ""), desc = tostring(it.desc or "") }
+		end
+	end
+	ach_defs = defs
+end
+
+local function stat_value(path)
+	local v = S
+	for part in string.gmatch(path, "[^%.]+") do
+		if type(v) ~= "table" then return 0 end
+		v = v[part]
+	end
+	return type(v) == "number" and v or 0
+end
+
+local function check_achievements()
+	if not (ach_defs and S and I) then return end
+	if type(I.ach_shown) ~= "table" then
+		I.ach_shown = {}
+		for _, a in ipairs(ach_defs) do
+			if stat_value(a.path) >= a.goal then I.ach_shown[a.id] = 1 end
+		end
+		dirty = true
+		return
+	end
+	local shown = 0
+	for _, a in ipairs(ach_defs) do
+		if not I.ach_shown[a.id] and stat_value(a.path) >= a.goal then
+			I.ach_shown[a.id] = 1
+			dirty = true
+			local oks, e = pcall(show_achievement, a.title, a.desc, shown * 3000)
+			if not oks then dbg("ach popup: " .. tostring(e)) end
+			if shown == 0 then play_news_sound() end
+			shown = shown + 1
+		end
+	end
+end
+
+local function check_notify()
+	if not db.actor then return end
+	local raw = read_all(path_of(NOTIFY_FILE))
+	if not raw or raw == "" then return end
+	local ok, d = pcall(parse_json, raw)
+	if not ok or type(d) ~= "table" then return end
+	local cur = tonumber(d.seq) or 0
+	if notify_seq == nil then
+		-- normally set in on_game_start (notify_baseline); this is only a fallback
+		notify_seq = cur
+		I.notify_seq = cur
+		dirty = true
+		return
+	end
+	-- the launcher started a new file (progress reset): everything in it is new
+	if cur < notify_seq then notify_seq = 0 end
+	if cur == notify_seq or type(d.items) ~= "table" then return end
+	local shown = 0
+	for _, it in ipairs(d.items) do
+		local n = type(it) == "table" and tonumber(it.seq) or 0
+		if n > notify_seq then
+			local who = (type(it.who) == "string" and it.who ~= "") and it.who or nil
+			local id = (type(it.id) == "string" and it.id ~= "") and it.id or nil
+			-- an own achievement that was already shown (in-game evaluation or earlier): no second popup
+			local skip = (not who) and id and I.ach_shown and I.ach_shown[id]
+			if not skip then
+				local oks, e = pcall(show_achievement, tostring(it.title or ""), tostring(it.desc or ""), shown * 3000, who)
+				if not oks then dbg("popup: " .. tostring(e)) end
+				if shown == 0 then play_news_sound() end
+				shown = shown + 1
+				if id and not who and I.ach_shown then
+					I.ach_shown[id] = 1
+					dirty = true
+				end
+			end
+		end
+	end
+	notify_seq = cur
+	I.notify_seq = cur
+	dirty = true
+end
+
+-- at game start: what was already shown. The value saved in the state file wins (unlocks that came while the game
+-- was closed are shown after loading); without it, everything already in gc_notify.json counts as shown.
+-- Taken here and not at the first tick: an unlock in the first seconds after loading must not become the baseline.
+local function notify_baseline()
+	if notify_seq ~= nil then return end
+	local saved = I and tonumber(I.notify_seq)
+	if saved then notify_seq = saved return end
+	local raw = read_all(path_of(NOTIFY_FILE))
+	local cur = 0
+	if raw and raw ~= "" then
+		local ok, d = pcall(parse_json, raw)
+		if ok and type(d) == "table" then cur = tonumber(d.seq) or 0 end
+	end
+	notify_seq = cur
+	if I then I.notify_seq = cur dirty = true end
+end
+
 -- ------------------------------------------------------------------- tick
 local overweight_ticks = 0
 local function tick(t)
@@ -681,7 +991,24 @@ local function tick(t)
 		end
 		for _, s in pairs(I.friend_secs) do if s > best then best = s end end
 		setmax(S, "coop_hours_best_friend", best / 3600)
+		I.coop_secs = I.coop_secs + dt
+		setmax(S, "coop_hours_total", I.coop_secs / 3600)
 		dirty = true
+	end
+	if G("XrrSessionActive") and n >= 2 then setflag("full_squad") end
+	setmax(S, "money_max", money_now())
+
+	-- last hero: at least two friends, all of them knocked down at once, I am up
+	if n >= 2 and G("XrrPlayers") then
+		local okh, allDown = pcall(function()
+			if G("XrrPlayers")():IsLocalWounded() then return false end
+			for i = 1, n do
+				local nick = G("XrrPlayers")():GetPeerNicknameAt(i)
+				if not (nick and nick ~= "" and down_peers[nick]) then return false end
+			end
+			return true
+		end)
+		if okh and allDown then setflag("last_hero") end
 	end
 
 	-- faction tracking (Monolith: did the player leave it during this run)
@@ -735,6 +1062,10 @@ local function tick(t)
 		check_invictus()
 		local oks, errs = pcall(write_status)
 		if not oks then dbg("status: " .. tostring(errs)) end
+		local oka, erra = pcall(check_achievements)
+		if not oka then dbg("achievements: " .. tostring(erra)) end
+		local okn, errn = pcall(check_notify)
+		if not okn then dbg("notify: " .. tostring(errn)) end
 		-- best streak of whole real days without giving money to friends
 		local days = math.floor((os.time() - I.last_give) / 86400)
 		if days > 0 then setmax(S, "no_transfer_days", days) end
@@ -811,8 +1142,18 @@ local function install_wraps()
 			wrapped.wenter = true
 			local orig = xrr_wounded.on_wounded_enter
 			xrr_wounded.on_wounded_enter = function(...)
-				pcall(function() if loaded then check_artem_chance("wounded_enter") end end)
+				pcall(function() if loaded then check_artem_chance("wounded_enter") check_self_grenade() end end)
 				return orig(...)
+			end
+		end
+	end)
+	try_wrap("pwound", function()
+		if not wrapped.pwound and type(xrr_wounded) == "table" and type(xrr_wounded.on_peer_wounded) == "function" then
+			wrapped.pwound = true
+			local orig = xrr_wounded.on_peer_wounded
+			xrr_wounded.on_peer_wounded = function(nick, ...)
+				pcall(function() if loaded and nick then down_peers[nick] = true end end)
+				return orig(nick, ...)
 			end
 		end
 	end)
@@ -876,12 +1217,18 @@ end
 function on_game_start()
 	local ok, err = pcall(ensure_loaded)
 	if not ok then dbg("load: " .. tostring(err)) end
+	local okd, errd = pcall(load_ach_defs)
+	if not okd then dbg("ach defs: " .. tostring(errd)) end
+	local okb, errb = pcall(notify_baseline)
+	if not okb then dbg("notify baseline: " .. tostring(errb)) end
 	install_wraps_safe()
 	reg("actor_on_first_update", function() on_first_update() install_wraps_safe() end)
 	reg("actor_on_update", on_update)
 	reg("npc_on_death_callback", on_npc_death)
 	reg("monster_on_death_callback", on_monster_death)
 	reg("npc_on_before_hit", on_npc_before_hit)
+	reg("npc_on_before_hit", record_my_hit)
+	reg("monster_on_before_hit", record_my_hit)
 	reg("actor_on_before_hit", on_actor_before_hit)
 	reg("actor_on_before_death", on_actor_before_death)
 	reg("actor_on_interaction", on_interaction)

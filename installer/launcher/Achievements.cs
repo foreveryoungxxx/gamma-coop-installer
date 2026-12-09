@@ -211,14 +211,125 @@ static class Achievements
         s.Stats["screenshots"] = Math.Max(0, CountScreenshots(root) - Get(s, "screenshots_base"));   // the count at the last reset is the zero point
         List<object> items = Items(root);
         string now = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        List<string[]> fresh = new List<string[]>();
         foreach (object o in items)
         {
             Dictionary<string, object> it = (Dictionary<string, object>)o;
             string id = Str(it, "id");
             double v;
             if (id.Length == 0 || s.Unlocked.ContainsKey(id)) continue;
-            if (s.Stats.TryGetValue(Str(it, "stat"), out v) && v >= Dbl(it["goal"])) s.Unlocked[id] = now;
+            if (s.Stats.TryGetValue(Str(it, "stat"), out v) && v >= Dbl(it["goal"]))
+            {
+                s.Unlocked[id] = now;
+                fresh.Add(new string[] { Str(it, "title"), Str(it, "desc"), it.ContainsKey("secret") && it["secret"] is bool && (bool)it["secret"] ? "1" : "0", id, "" });
+            }
         }
+        if (fresh.Count > 0) { try { AppendNotify(root, fresh); } catch (Exception) { } }
+    }
+
+    // ---------- in-game popups: <savedgames>\gc_notify.json ----------
+    // {"seq": N, "items": [{"seq": n, "title": "...", "desc": "...", "secret": bool, "id": "ach id", "who": "friend nick" (only for a friend's unlock)}]}, the last 20, read by gc_stats.script every 5 s.
+    // Written by hand (raw UTF-8, only the quote, backslash and control chars are escaped): the game's small Lua JSON reader is happiest without the serializer's escapes.
+    const int NotifyKeep = 20;
+
+    public static string NotifyFile(string root)
+    {
+        string gf = GameStatsFile(root);   // the savedgames folder of the newest gc_stats.json, else the ANOMALY one
+        string dir = gf != null ? Path.GetDirectoryName(gf) : Path.Combine(root, @"ANOMALY\appdata\savedgames");
+        return Path.Combine(dir, "gc_notify.json");
+    }
+
+    static string JStr(string v)
+    {
+        StringBuilder b = new StringBuilder("\"");
+        foreach (char c in v ?? "")
+        {
+            if (c == '"') b.Append("\\\"");
+            else if (c == '\\') b.Append("\\\\");
+            else if (c < ' ') b.Append(' ');
+            else b.Append(c);
+        }
+        return b.Append('"').ToString();
+    }
+
+    static string NotifyItem(long seq, string title, string desc, bool secret, string id, string who)
+    {
+        return "{\"seq\":" + seq + ",\"title\":" + JStr(title) + ",\"desc\":" + JStr(desc) + ",\"secret\":" + (secret ? "true" : "false")
+            + (string.IsNullOrEmpty(id) ? "" : ",\"id\":" + JStr(id)) + (string.IsNullOrEmpty(who) ? "" : ",\"who\":" + JStr(who)) + "}";
+    }
+
+    // add: {title, desc, "1"/"0" secret, id, who}; called under the stats mutex, so the seq counter has one writer
+    static void AppendNotify(string root, List<string[]> add)
+    {
+        string f = NotifyFile(root);
+        long seq = 0;
+        List<string> all = new List<string>();   // serialized items, oldest first
+        try
+        {
+            Dictionary<string, object> d = ReadJson(f);
+            if (d != null)
+            {
+                seq = (long)Dbl(d.ContainsKey("seq") ? d["seq"] : null);
+                foreach (object o in Arr(d, "items"))
+                {
+                    Dictionary<string, object> it = (Dictionary<string, object>)o;
+                    all.Add(NotifyItem((long)Dbl(it.ContainsKey("seq") ? it["seq"] : null), Str(it, "title"), Str(it, "desc"), it.ContainsKey("secret") && it["secret"] is bool && (bool)it["secret"], Str(it, "id"), Str(it, "who")));
+                }
+            }
+        }
+        catch (Exception) { }
+        foreach (string[] a in add) { seq++; all.Add(NotifyItem(seq, a[0], a[1], a[2] == "1", a.Length > 3 ? a[3] : "", a.Length > 4 ? a[4] : "")); }
+        if (all.Count > NotifyKeep) all.RemoveRange(0, all.Count - NotifyKeep);
+        Directory.CreateDirectory(Path.GetDirectoryName(f));
+        string tmp = f + ".tmp";
+        File.WriteAllText(tmp, "{\"seq\":" + seq + ",\"items\":[" + string.Join(",", all.ToArray()) + "]}", new UTF8Encoding(false));
+        if (File.Exists(f)) File.Replace(tmp, f, null);
+        else File.Move(tmp, f);
+    }
+
+    // ---------- own unlocks for the team: detail["ach"] ----------
+
+    // {"seq": count of own unlocks, "recent": [{"seq","id","title","desc","secret"}, last 5]} or null when nothing is unlocked (own unlocks only)
+    public static Dictionary<string, object> PublicAch(string root)
+    {
+        try
+        {
+            State s;
+            lock (gate) s = Load(root);
+            if (s.Unlocked.Count == 0) return null;
+            Dictionary<string, Dictionary<string, object>> defsById = new Dictionary<string, Dictionary<string, object>>();
+            foreach (object o in Items(root)) { Dictionary<string, object> it = (Dictionary<string, object>)o; defsById[Str(it, "id")] = it; }
+            List<KeyValuePair<string, string>> l = new List<KeyValuePair<string, string>>(s.Unlocked);
+            l.Sort(delegate (KeyValuePair<string, string> a, KeyValuePair<string, string> b)
+            {
+                int c = string.CompareOrdinal(a.Value, b.Value);
+                return c != 0 ? c : string.CompareOrdinal(a.Key, b.Key);
+            });
+            List<object> recent = new List<object>();
+            for (int i = Math.Max(0, l.Count - 5); i < l.Count; i++)
+            {
+                Dictionary<string, object> def;
+                if (!defsById.TryGetValue(l[i].Key, out def)) continue;
+                Dictionary<string, object> r = new Dictionary<string, object>();
+                r["seq"] = i + 1; r["id"] = TeamNode.Clean(l[i].Key, 40); r["title"] = TeamNode.Clean(Str(def, "title"), 80); r["desc"] = TeamNode.Clean(Str(def, "desc"), 200);
+                r["secret"] = def.ContainsKey("secret") && def["secret"] is bool && (bool)def["secret"];
+                recent.Add(r);
+            }
+            Dictionary<string, object> a2 = new Dictionary<string, object>();
+            a2["seq"] = l.Count; a2["recent"] = recent;
+            return a2;
+        }
+        catch (Exception) { return null; }
+    }
+
+    // a friend's unlocks -> popups ("who" = the friend's nick); items are the cleaned detail["ach"]["recent"] entries
+    public static void NotifyFriend(string root, string who, List<Dictionary<string, object>> items)
+    {
+        List<string[]> add = new List<string[]>();
+        foreach (Dictionary<string, object> it in items)
+            add.Add(new string[] { Str(it, "title"), Str(it, "desc"), it.ContainsKey("secret") && it["secret"] is bool && (bool)it["secret"] ? "1" : "0", Str(it, "id"), who });
+        if (add.Count == 0) return;
+        Mutate(root, delegate (State x) { AppendNotify(root, add); }, false);
     }
 
     static string Str(Dictionary<string, object> d, string k)
@@ -287,6 +398,8 @@ static class Achievements
     static long lastTickMs = -1;
     static double gameSec, sessionSec;   // sessionSec = how long the current run of the game process has lasted
 
+    static long lastGameStatsStamp;
+
     // called every loop pass (~1 s): counts the minutes the game process ran
     public static void Tick(string root, bool gameRunning)
     {
@@ -296,6 +409,19 @@ static class Achievements
         if (!gameRunning) { sessionSec = 0; return; }
         sessionSec += dt;
         gameSec += dt;
+        // the game wrote new counters: evaluate now, so an in-game popup comes within seconds, not at the next full minute
+        try
+        {
+            string gs = GameStatsFile(root);
+            long stamp = gs != null && File.Exists(gs) ? File.GetLastWriteTimeUtc(gs).Ticks : 0;
+            if (stamp != 0 && stamp != lastGameStatsStamp)
+            {
+                bool first = lastGameStatsStamp == 0;
+                lastGameStatsStamp = stamp;
+                if (!first) Safe(root, null);
+            }
+        }
+        catch (Exception) { }
         if (gameSec < 60) return;
         int n = (int)(gameSec / 60);
         gameSec -= n * 60;
@@ -438,7 +564,7 @@ static class Achievements
                 HashSet<string> gs = new HashSet<string>(), ids = new HashSet<string>();
                 foreach (object o in Arr(rd, "groups")) gs.Add(Str((Dictionary<string, object>)o, "id"));
                 List<object> ri = Arr(rd, "items");
-                Chk(gs.Count == 13 && ri.Count > 40, "shipped defs: " + gs.Count + " groups, " + ri.Count + " items");
+                Chk(gs.Count >= 13 && ri.Count > 40, "shipped defs: " + gs.Count + " groups, " + ri.Count + " items");
                 foreach (object o in ri)
                 {
                     Dictionary<string, object> it = (Dictionary<string, object>)o;
@@ -470,6 +596,15 @@ static class Achievements
             Launched(root);
             Chk(Str(Find(Js2(Json(root)), "l1"), "when") == when1, "unlock timestamp changed");
             Chk(Dbl(Load(root).Stats["launches"]) == 3, "launches is not 3");
+            // in-game popup file: one item for l1, not repeated by the next Tick/Evaluate
+            Dictionary<string, object> nj = ReadJson(NotifyFile(root));
+            List<object> ni = Arr(nj, "items");
+            Chk(nj != null && Dbl(nj["seq"]) == 1 && ni.Count == 1, "gc_notify after the first unlock");
+            Dictionary<string, object> n0 = (Dictionary<string, object>)ni[0];
+            Chk(Dbl(n0["seq"]) == 1 && Str(n0, "title") == "Launches" && Str(n0, "desc") == "d1" && (bool)n0["secret"] == false, "gc_notify item 1");
+            Chk(Str(n0, "id") == "l1" && !n0.ContainsKey("who"), "gc_notify item 1 id / no who");
+            Dictionary<string, object> pa = PublicAch(root);
+            Chk(pa != null && Dbl(pa["seq"]) == 1 && ((List<object>)pa["recent"]).Count == 1 && Str((Dictionary<string, object>)((List<object>)pa["recent"])[0], "id") == "l1", "PublicAch after l1");
 
             // 2. game stats merge, secret masking
             string sg = Path.Combine(root, @"ANOMALY\appdata\savedgames");
@@ -484,6 +619,10 @@ static class Achievements
             g1 = Find(j, "g1"); s1 = Find(j, "s1");
             Chk((bool)g1["unlocked"] && Dbl(g1["value"]) == 50, "game.revives goal");
             Chk((bool)s1["unlocked"] && Str(s1, "title") == "Hidden" && Str(s1, "desc") == "real desc", "secret not shown after unlock");
+            nj = ReadJson(NotifyFile(root)); ni = Arr(nj, "items");
+            Chk(Dbl(nj["seq"]) == 3 && ni.Count == 3, "gc_notify after g1 + s1: seq " + Dbl(nj["seq"]));
+            Chk(Dbl(((Dictionary<string, object>)ni[1])["seq"]) == 2 && Str((Dictionary<string, object>)ni[1], "title") == "Revives", "gc_notify item 2");
+            Chk(Dbl(((Dictionary<string, object>)ni[2])["seq"]) == 3 && Str((Dictionary<string, object>)ni[2], "title") == "Hidden" && (bool)((Dictionary<string, object>)ni[2])["secret"], "gc_notify item 3 (secret)");
             // a game stat that went down (new save) does not lose the best value
             File.WriteAllText(Path.Combine(sg, "gc_stats.json"), "{\"revives\":1}", new UTF8Encoding(false));
             Chk((bool)Find(Js2(Json(root)), "g1")["unlocked"], "unlock lost");
@@ -494,6 +633,24 @@ static class Achievements
             File.WriteAllText(Path.Combine(ss, "a.png"), "x"); File.WriteAllText(Path.Combine(ss, "b.jpg"), "x"); File.WriteAllText(Path.Combine(ss, "c.txt"), "x");
             j = Js2(Json(root));
             Chk((bool)Find(j, "p1")["unlocked"], "screenshots not counted");
+            Chk(Dbl(ReadJson(NotifyFile(root))["seq"]) == 4 && Arr(ReadJson(NotifyFile(root)), "items").Count == 4, "gc_notify after p1");
+            Json(root); Json(root);
+            Chk(Dbl(ReadJson(NotifyFile(root))["seq"]) == 4, "gc_notify duplicated on a later Evaluate");
+            // the file keeps only the last 20 items; the seq keeps growing; no .tmp is left behind
+            List<string[]> many = new List<string[]>();
+            for (int i = 0; i < 25; i++) many.Add(new string[] { "T" + i + " \"q\" \\ \u00ab\u043f\u0440\u0438\u0432\u0435\u0442\u00bb", "D" + i, "0" });
+            AppendNotify(root, many);
+            nj = ReadJson(NotifyFile(root)); ni = Arr(nj, "items");
+            Chk(Dbl(nj["seq"]) == 29 && ni.Count == 20 && Dbl(((Dictionary<string, object>)ni[0])["seq"]) == 10 && Dbl(((Dictionary<string, object>)ni[19])["seq"]) == 29, "gc_notify keeps 20");
+            Chk(Str((Dictionary<string, object>)ni[19], "title") == "T24 \"q\" \\ \u00ab\u043f\u0440\u0438\u0432\u0435\u0442\u00bb", "gc_notify text round trip");
+            Chk(!File.Exists(NotifyFile(root) + ".tmp"), "gc_notify.tmp left behind");
+            Dictionary<string, object> fi = new Dictionary<string, object>();
+            fi["id"] = "zz"; fi["title"] = "Z \"t\""; fi["desc"] = "zd"; fi["secret"] = true;
+            NotifyFriend(root, "Bud \"x\"", new List<Dictionary<string, object>>(new Dictionary<string, object>[] { fi }));
+            nj = ReadJson(NotifyFile(root)); ni = Arr(nj, "items");
+            Dictionary<string, object> nf = (Dictionary<string, object>)ni[19];
+            Chk(Dbl(nj["seq"]) == 30 && ni.Count == 20 && Str(nf, "who") == "Bud \"x\"" && Str(nf, "id") == "zz" && Str(nf, "title") == "Z \"t\"" && (bool)nf["secret"], "NotifyFriend who");
+            Chk(!((Dictionary<string, object>)ni[18]).ContainsKey("who"), "who leaked to an own item");
             System.Collections.IList gl = (System.Collections.IList)j["groups"];
             Dictionary<string, object> ga = (Dictionary<string, object>)gl[0], gb = (Dictionary<string, object>)gl[1];
             Chk(Dbl(ga["done"]) == 2 && Dbl(ga["total"]) == 2 && Dbl(gb["done"]) == 2 && Dbl(gb["total"]) == 2, "group counters");

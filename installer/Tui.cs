@@ -199,6 +199,8 @@ namespace GammaCoop
             else lockFirst = false;   // a headless run never takes the launcher's request
             App app = new App(rootDir, simulate);
             if (headless) return app.RunHeadless(frames);
+            if (!window) uiPhase = 3;
+            if (lockFirst) app.AnnounceFirst();   // the pid file + the "show yourself" event for a second instance
             if (window)
             {
                 int code; string why;
@@ -234,6 +236,22 @@ namespace GammaCoop
                         ProgressFile lp = ProgressFile.Load(lr);
                         if (lp != null && !lp.Finished) root = lr;
                     }
+                }
+            }
+            catch (Exception) { }
+            // a finished install: the default path is usually not the game. Take the folder recorded in last_root.txt,
+            // else the game the window itself lives in (<root>\GAMMA Coop\app\installer); no drive scan here (it is slow)
+            try
+            {
+                if (!simulate && !Finder.IsGammaRoot(root))
+                {
+                    List<string> cands = new List<string>();
+                    string lrf2 = Path.Combine(appDir, "last_root.txt");
+                    if (File.Exists(lrf2)) cands.Add(File.ReadAllText(lrf2, Encoding.UTF8).Trim().TrimEnd('\\'));
+                    string cur = appDir;
+                    for (int i = 0; i < 6 && !string.IsNullOrEmpty(cur); i++) { cands.Add(cur.TrimEnd('\\')); cur = Path.GetDirectoryName(cur.TrimEnd('\\')); }
+                    foreach (string c in cands)
+                        if (c.Length > 0 && Finder.IsGammaRoot(c)) { root = c; Log("Папка игры: " + c); break; }
                 }
             }
             catch (Exception) { }
@@ -1147,6 +1165,147 @@ namespace GammaCoop
         }
 
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        delegate bool EnumProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+
+        // ---- the first instance listens for a second one, a second one never ends in silence (see InstanceGuard)
+        static InstanceGuard guard;
+        static volatile int uiPhase;   // 0 = starting up, 1 = the window is up, 2 = the window was closed, 3 = the console UI (nobody has to show a window)
+        static DateTime guardAt = DateTime.Now;
+        internal static Action showHook = null;   // set by the window: bring the form to the front (called from the listener thread)
+
+        InstanceGuard NewGuard()
+        {
+            InstanceGuard g = new InstanceGuard();
+            g.MutexName = lockSim ? MutexName + "Sim" : MutexName;
+            g.EventName = lockSim ? @"Global\GammaCoopInstallerShowSim" : @"Global\GammaCoopInstallerShow";
+            g.PidFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"GAMMA Coop\" + (lockSim ? "installer_sim.pid" : "installer.pid"));
+            g.Log = Log;
+            g.Mtx = singleInstance;
+            return g;
+        }
+
+        void AnnounceFirst()
+        {
+            try
+            {
+                InstanceGuard g = NewGuard();
+                guardAt = DateTime.Now;
+                g.State = delegate ()
+                {
+                    int p = uiPhase;
+                    if (p == 1) return 1;
+                    if (p == 2) return 0;
+                    if (p == 0 && (DateTime.Now - guardAt).TotalSeconds > 40) return 0;   // the window never came up
+                    return -1;
+                };
+                g.Show = delegate () { Action h = showHook; if (h != null) h(); };
+                g.NoWindow = delegate () { StartExitWatchdog(3000, 0, "Второй запуск ждёт окно, а окна нет — завершаю процесс"); };   // 3 s for the cleanup; the second one waits up to 8 s
+                g.Announce();
+                guard = g;
+            }
+            catch (Exception e) { Log("Защита от второго запуска не включилась: " + e.Message); }
+        }
+
+        static void StopGuard()
+        {
+            InstanceGuard g = guard;
+            if (g != null) g.Stop();
+        }
+
+        // the exit watchdog: after graceMs the process is ended whatever still runs (Environment.Exit, 5 s later Kill). Safe to call again (a shorter grace wins).
+        static readonly object exitLk = new object();
+        static DateTime exitAt = DateTime.MaxValue;
+        static bool exitRunning;
+        static volatile string exitStep = "";   // what the closing code is doing now (for the log line of the watchdog)
+
+        void StartExitWatchdog(int graceMs, int code, string line)
+        {
+            lock (exitLk)
+            {
+                DateTime t = DateTime.Now.AddMilliseconds(graceMs);
+                if (t < exitAt) exitAt = t;
+                if (exitRunning) return;
+                exitRunning = true;
+            }
+            Thread th = new Thread(delegate ()
+            {
+                while (true)
+                {
+                    DateTime at;
+                    lock (exitLk) at = exitAt;
+                    double ms = (at - DateTime.Now).TotalMilliseconds;
+                    if (ms <= 0) break;
+                    Thread.Sleep((int)Math.Min(ms, 200));
+                }
+                Thread killer = new Thread(delegate () { Thread.Sleep(5000); try { Process.GetCurrentProcess().Kill(); } catch (Exception) { } });
+                killer.IsBackground = true;
+                killer.Start();   // first: the log below must not be able to stop it
+                string st = exitStep;
+                try { Log(line + (st.Length > 0 ? " [шаг: " + st + "]" : "")); } catch (Exception) { }
+                Environment.Exit(code);
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        // a second instance (the lock is held by another process): ask the first one to show itself; false = go away, true = the first one is gone and this
+        // process took the lock over (go on as the first instance)
+        bool TakeOver()
+        {
+            InstanceGuard g = NewGuard();
+            int r = g.Second(FocusOtherWindow, AskKill, 4000);
+            if (r == InstanceGuard.Got)
+            {
+                lockFirst = true; lockDone = true;
+                try { StartupRequest(appDir, true, simulate); } catch (Exception) { }   // skipped in the constructor: we were second then
+                AnnounceFirst();
+                return true;
+            }
+            if (r == InstanceGuard.Failed)
+            {
+                Log("Второй запуск: зависший установщик закрыть не получилось");
+                try { System.Windows.Forms.MessageBox.Show("Не получилось закрыть зависший установщик. Закрой процесс powershell.exe в диспетчере задач (Ctrl+Shift+Esc) и открой установщик ещё раз.", "G.A.M.M.A. Coop", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning); } catch (Exception) { }
+            }
+            if (r == InstanceGuard.Unknown)   // an older installer (no pid file): which process it is cannot be told safely, so the user closes it
+            {
+                Log("Второй запуск: установщик занят процессом без окна, pid неизвестен — подсказываю закрыть его вручную");
+                try { System.Windows.Forms.MessageBox.Show("Установщик уже запущен, но его окна не видно — похоже, он завис.\n\nОткрой диспетчер задач (Ctrl+Shift+Esc), заверши процесс «Windows PowerShell» и открой установщик ещё раз.", "G.A.M.M.A. Coop", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning); } catch (Exception) { }
+            }
+            return false;
+        }
+
+        // a visible window of an installer (title "G.A.M.M.A. Coop — установщик …", of the process onlyPid when it is known) comes to the front
+        static bool FocusOtherWindow(int onlyPid)
+        {
+            IntPtr found = IntPtr.Zero;
+            uint me = (uint)Process.GetCurrentProcess().Id;
+            EnumWindows(delegate (IntPtr h, IntPtr l)
+            {
+                if (!IsWindowVisible(h)) return true;
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == me || (onlyPid > 0 && pid != (uint)onlyPid)) return true;
+                StringBuilder tb = new StringBuilder(256);
+                GetWindowText(h, tb, 256);
+                if (tb.ToString().StartsWith("G.A.M.M.A. Coop — установщик", StringComparison.Ordinal)) { found = h; return false; }
+                return true;
+            }, IntPtr.Zero);
+            if (found == IntPtr.Zero) return false;
+            ShowWindow(found, IsIconic(found) ? 9 : 5);   // restore / show
+            SetForegroundWindow(found);
+            return true;
+        }
+
+        static bool AskKill(int pid)
+        {
+            return System.Windows.Forms.MessageBox.Show("Установщик уже запущен (процесс " + (pid > 0 ? pid.ToString() : "?") + "), но его окна не видно — похоже, он завис. Закрыть его и открыть заново?", "G.A.M.M.A. Coop", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) == System.Windows.Forms.DialogResult.Yes;
+        }
 
         // the window UI could not start: bring up the (hidden) console of this process for the console UI; false = there is no console
         bool ShowConsole()
@@ -1166,12 +1325,17 @@ namespace GammaCoop
             bool first = lockDone ? lockFirst : TakeInstanceLock();
             if (!first)
             {
-                try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
-                Console.WriteLine("Установщик уже запущен в другом окне");
                 Log("Второй запуск: установщик уже запущен в другом окне");
-                Thread.Sleep(3000);
-                return 0;
+                if (TakeOver()) first = true;
+                else
+                {
+                    try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
+                    Console.WriteLine("Установщик уже запущен в другом окне");
+                    Thread.Sleep(3000);
+                    return 0;
+                }
             }
+            uiPhase = 3;
             IntPtr hOut = GetStdHandle(-11);
             uint oldMode = 0;
             bool haveMode = false;
@@ -1264,9 +1428,320 @@ namespace GammaCoop
                 SetThreadExecutionState(ES_CONTINUOUS);
                 if (haveMode) SetConsoleMode(hOut, oldMode);
                 Log("Выход, сон ПК снова разрешён");
+                StopGuard();
                 try { singleInstance.ReleaseMutex(); } catch (Exception) { }
             }
             return 0;
+        }
+    }
+
+    // The single-instance lock is not enough alone: an instance that hangs keeps the lock and every later start would only say "already running".
+    // So the first instance writes its pid + start time (installer.pid) and listens on a named event; a second one signals it, waits a moment for the lock
+    // (the first one may be on its way out), brings the live window to the front, or (no window) offers to close the hung process and takes over.
+    public class InstanceGuard
+    {
+        public const int Got = 0, Focused = 1, Declined = 2, Failed = 3, Unknown = 4;   // Unknown: no window and no pid file (an older installer hangs)
+
+        public string MutexName, EventName, PidFile;
+        public Mutex Mtx;                                                 // the lock (owned by the first instance; a second one only waits on it)
+        public Action<string> Log = delegate (string s) { };
+        public Func<int> State = delegate () { return -1; };              // 1 = a live window, 0 = no window and none to come, -1 = nothing to do (starting up, console UI)
+        public Action Show = delegate () { };                             // bring the window to the front
+        public Action NoWindow = delegate () { };                         // asked for a window and there is none: end the process
+        public int ListenMs = 500;
+        EventWaitHandle ev;
+        volatile bool stop;
+
+        static string LocalName(string n) { return n.StartsWith(@"Global\", StringComparison.Ordinal) ? @"Local\" + n.Substring(7) : n; }
+
+        // ---- first instance
+        public void Announce()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(PidFile));
+                Process me = Process.GetCurrentProcess();
+                File.WriteAllText(PidFile, me.Id + "\r\n" + me.StartTime.ToFileTimeUtc() + "\r\n");
+            }
+            catch (Exception e) { Log("pid-файл не записан: " + e.Message); }
+            try { ev = MakeEvent(EventName); }
+            catch (Exception)
+            {
+                try { ev = MakeEvent(LocalName(EventName)); }
+                catch (Exception e) { Log("Событие второго запуска не создано: " + e.Message); return; }
+            }
+            Thread th = new Thread(Listen);
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        static EventWaitHandle MakeEvent(string name)
+        {
+            bool created;
+            System.Security.AccessControl.EventWaitHandleSecurity sec = new System.Security.AccessControl.EventWaitHandleSecurity();
+            sec.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.WorldSid, null),
+                System.Security.AccessControl.EventWaitHandleRights.Synchronize | System.Security.AccessControl.EventWaitHandleRights.Modify, System.Security.AccessControl.AccessControlType.Allow));   // an elevated first instance, a normal second one
+            return new EventWaitHandle(false, EventResetMode.AutoReset, name, out created, sec);
+        }
+
+        void Listen()
+        {
+            while (!stop)
+            {
+                bool got;
+                try { got = ev.WaitOne(ListenMs); }
+                catch (Exception) { return; }
+                if (!got || stop) continue;
+                try { OnSignal(); }
+                catch (Exception e) { Log("Второй запуск: " + e.Message); }
+            }
+        }
+
+        public void OnSignal()
+        {
+            int s = State();
+            if (s == 1) { Log("Второй запуск просит окно — показываю"); Show(); }
+            else if (s == 0) { Log("Второй запуск просит окно, а окна нет — завершаюсь"); NoWindow(); }
+        }
+
+        public void Stop()
+        {
+            stop = true;
+            try
+            {
+                int pid; long st;
+                if (ReadPid(PidFile, out pid, out st) && pid == Process.GetCurrentProcess().Id) File.Delete(PidFile);
+            }
+            catch (Exception) { }
+        }
+
+        public static bool ReadPid(string file, out int pid, out long start)
+        {
+            pid = 0; start = 0;
+            try
+            {
+                string[] l = File.ReadAllText(file).Replace("\r", "").Split('\n');
+                return l.Length >= 2 && int.TryParse(l[0].Trim(), out pid) && long.TryParse(l[1].Trim(), out start);
+            }
+            catch (Exception) { return false; }
+        }
+
+        // ---- second instance
+        // asks the first one to show itself; false = no event (an older installer, or it is gone)
+        public bool Signal()
+        {
+            foreach (string n in new string[] { EventName, LocalName(EventName) })
+            {
+                try
+                {
+                    using (EventWaitHandle h = EventWaitHandle.OpenExisting(n, System.Security.AccessControl.EventWaitHandleRights.Modify)) { h.Set(); }
+                    return true;
+                }
+                catch (Exception) { }
+            }
+            return false;
+        }
+
+        // an abandoned mutex (its owner ended without releasing it) is ours now too
+        public bool Acquire(int ms)
+        {
+            if (Mtx == null) return false;
+            try { return Mtx.WaitOne(ms); }
+            catch (AbandonedMutexException) { return true; }
+            catch (Exception) { return false; }
+        }
+
+        // only our own installer: alive, a PowerShell, started exactly when the pid file says (the pid may have been given to someone else since)
+        public static bool KillIfOurs(int pid, long startFileTime)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    if (p.HasExited) return false;
+                    string n = p.ProcessName.ToLowerInvariant();
+                    if (n != "powershell" && n != "pwsh") return false;
+                    if (Math.Abs(p.StartTime.ToFileTimeUtc() - startFileTime) > 20000000L) return false;
+                    p.Kill();
+                    p.WaitForExit(5000);
+                    return true;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        // focus(pid): a visible window of the installer came to the front; ask(pid): the user says "close it"
+        public int Second(Func<int, bool> focus, Func<int, bool> ask, int waitMs)
+        {
+            Signal();
+            int pid; long st;
+            if (!ReadPid(PidFile, out pid, out st)) { pid = 0; st = 0; }
+            if (focus(pid)) return Focused;   // a live window: to the front at once (the first one also shows itself on the signal)
+            if (Acquire(waitMs)) { Log("Прошлый установщик не отвечал и закрылся — запускаюсь"); return Got; }
+            if (focus(pid)) return Focused;   // a first one that was still starting has its window now
+            if (Acquire(waitMs)) { Log("Прошлый установщик закрылся — запускаюсь"); return Got; }   // no window: it may be on its way out (the exit watchdog), one more chance before the question
+            if (pid <= 0) return Unknown;   // nothing we could close safely: no question that cannot be kept
+            if (!ask(pid)) return Declined;
+            if (pid > 0 && KillIfOurs(pid, st))
+            {
+                Log("Второй запуск: завис процесс " + pid + " — закрыт по просьбе пользователя");
+                if (Acquire(10000)) { Log("Зависший установщик закрыт — запускаюсь"); return Got; }
+            }
+            return Failed;
+        }
+
+        // ---- selftest (fake names, a fake pid file, sleeping PowerShells of its own); "OK" or "FAIL: why"
+        class Holder
+        {
+            public Thread T;
+            public ManualResetEvent Ready = new ManualResetEvent(false), Go = new ManualResetEvent(false);
+            public bool Release;
+            public Process Child;   // when set, the holder ends (abandons the mutex) when this process ends
+        }
+
+        static Holder Hold(string name, Process child)
+        {
+            Holder h = new Holder();
+            h.Child = child;
+            h.T = new Thread(delegate ()
+            {
+                bool first;
+                Mutex m = new Mutex(true, name, out first);
+                h.Ready.Set();
+                if (h.Child != null) { while (!h.Child.HasExited) Thread.Sleep(50); }
+                else h.Go.WaitOne(30000);
+                if (h.Release) m.ReleaseMutex();   // otherwise the thread just ends: the mutex is abandoned
+            });
+            h.T.IsBackground = true;
+            h.T.Start();
+            h.Ready.WaitOne(5000);
+            return h;
+        }
+
+        static InstanceGuard TestGuard(string tag, string tmp, string mname)
+        {
+            InstanceGuard g = new InstanceGuard();
+            g.MutexName = mname; g.EventName = @"Local\GcTestShow" + tag; g.PidFile = Path.Combine(tmp, "installer.pid");
+            g.ListenMs = 50;
+            return g;
+        }
+
+        static Process Sleeper()
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -Command Start-Sleep 60");
+            psi.CreateNoWindow = true; psi.UseShellExecute = false;
+            return Process.Start(psi);
+        }
+
+        public static string Sim()
+        {
+            string tag = Guid.NewGuid().ToString("N").Substring(0, 8);
+            string tmp = Path.Combine(Path.GetTempPath(), "gc_ig_" + tag);
+            string step = "start";
+            Process c1 = null, c2 = null, c3 = null;
+            try
+            {
+                Directory.CreateDirectory(tmp);
+                // the show event: a live form -> shown; no form -> the exit hook; nothing to do -> neither
+                step = "show-event";
+                InstanceGuard g1 = TestGuard(tag, tmp, "x");
+                int shown = 0, exited = 0, state = 1;
+                g1.State = delegate () { return state; };
+                g1.Show = delegate () { Interlocked.Increment(ref shown); };
+                g1.NoWindow = delegate () { Interlocked.Increment(ref exited); };
+                g1.Announce();
+                int pid0; long st0;
+                if (!ReadPid(g1.PidFile, out pid0, out st0) || pid0 != Process.GetCurrentProcess().Id || st0 != Process.GetCurrentProcess().StartTime.ToFileTimeUtc()) return "FAIL: pid-файл";
+                if (!g1.Signal()) return "FAIL: событие не открылось";
+                for (int i = 0; i < 60 && shown == 0; i++) Thread.Sleep(50);
+                if (shown != 1 || exited != 0) return "FAIL: живое окно -> показать (" + shown + "/" + exited + ")";
+                state = 0; g1.Signal();
+                for (int i = 0; i < 60 && exited == 0; i++) Thread.Sleep(50);
+                if (shown != 1 || exited != 1) return "FAIL: окна нет -> выход (" + shown + "/" + exited + ")";
+                state = -1; g1.Signal(); Thread.Sleep(300);
+                if (shown != 1 || exited != 1) return "FAIL: запуск не должен ничего делать";
+                g1.Stop();
+                if (File.Exists(g1.PidFile)) return "FAIL: pid-файл не убран";
+
+                // holder alive + a visible window -> focus, no prompt
+                step = "second-focus";
+                string mn = @"Local\GcTestMtx" + tag + "a";
+                Holder h = Hold(mn, null);
+                InstanceGuard g2 = TestGuard(tag, tmp, mn);
+                bool f0; g2.Mtx = new Mutex(true, mn, out f0);
+                if (f0) return "FAIL: тест: мьютекс не занят";
+                File.WriteAllText(g2.PidFile, "4242\r\n1\r\n");
+                bool asked = false; int focusPid = -1;
+                int r = g2.Second(delegate (int p) { focusPid = p; return true; }, delegate (int p) { asked = true; return false; }, 600);
+                if (r != Focused || asked || focusPid != 4242) return "FAIL: окно есть -> фокус (" + r + "," + asked + "," + focusPid + ")";
+                h.Release = true; h.Go.Set(); h.T.Join(3000);
+
+                // holder released / ended without releasing -> we get the lock within 4 s
+                foreach (bool rel in new bool[] { true, false })
+                {
+                    step = rel ? "second-released" : "second-abandoned";
+                    string mn2 = @"Local\GcTestMtx" + tag + (rel ? "b" : "c");
+                    Holder h2 = Hold(mn2, null);
+                    h2.Release = rel;
+                    InstanceGuard g3 = TestGuard(tag, tmp, mn2);
+                    bool f1; g3.Mtx = new Mutex(true, mn2, out f1);
+                    if (f1) return "FAIL: тест: мьютекс не занят (" + step + ")";
+                    new Thread(delegate () { Thread.Sleep(300); h2.Go.Set(); }).Start();
+                    DateTime t0 = DateTime.Now;
+                    bool askedB = false;
+                    int r3 = g3.Second(delegate (int p) { return false; }, delegate (int p) { askedB = true; return false; }, 4000);
+                    double sec = (DateTime.Now - t0).TotalSeconds;
+                    if (r3 != Got || askedB || sec > 4) return "FAIL: " + step + " (" + r3 + "," + askedB + "," + sec.ToString("F1") + ")";
+                    h2.T.Join(3000);
+                    try { g3.Mtx.ReleaseMutex(); } catch (Exception) { }
+                }
+
+                // holder alive, no window -> prompt; "no" leaves it; "yes" kills only the pid of the file when the start time matches
+                step = "second-prompt";
+                c1 = Sleeper(); c2 = Sleeper(); c3 = Sleeper();
+                string mn4 = @"Local\GcTestMtx" + tag + "d";
+                Holder h4 = Hold(mn4, c1);
+                InstanceGuard g4 = TestGuard(tag, tmp, mn4);
+                bool f4; g4.Mtx = new Mutex(true, mn4, out f4);
+                if (f4) return "FAIL: тест: мьютекс не занят (prompt)";
+                // no pid file (an older installer hangs): no question, Unknown, nothing killed
+                try { File.Delete(g4.PidFile); } catch (Exception) { }
+                bool askedU = false;
+                int rU = g4.Second(delegate (int p) { return false; }, delegate (int p) { askedU = true; return true; }, 500);
+                if (rU != Unknown || askedU || c1.HasExited) return "FAIL: без pid-файла (" + rU + "," + askedU + "," + c1.HasExited + ")";
+                // a start time that differs: nothing is killed
+                File.WriteAllText(g4.PidFile, c1.Id + "\r\n" + (c1.StartTime.ToFileTimeUtc() + 600000000L) + "\r\n");
+                int askPid = -1;
+                int r4 = g4.Second(delegate (int p) { return false; }, delegate (int p) { askPid = p; return true; }, 500);
+                if (r4 != Failed || askPid != c1.Id || c1.HasExited) return "FAIL: чужое время старта (" + r4 + "," + askPid + "," + c1.HasExited + ")";
+                // "no"
+                File.WriteAllText(g4.PidFile, c1.Id + "\r\n" + c1.StartTime.ToFileTimeUtc() + "\r\n");
+                r4 = g4.Second(delegate (int p) { return false; }, delegate (int p) { return false; }, 500);
+                if (r4 != Declined || c1.HasExited) return "FAIL: отказ (" + r4 + ")";
+                // a pid of a process that is not a PowerShell: refused
+                ProcessStartInfo pp = new ProcessStartInfo("ping.exe", "-n 30 127.0.0.1");
+                pp.CreateNoWindow = true; pp.UseShellExecute = false; pp.RedirectStandardOutput = true;
+                using (Process notPs = Process.Start(pp))
+                {
+                    bool killed = InstanceGuard.KillIfOurs(notPs.Id, notPs.StartTime.ToFileTimeUtc());
+                    bool alive = !notPs.HasExited;
+                    try { notPs.Kill(); } catch (Exception) { }
+                    if (killed || !alive) return "FAIL: убит не PowerShell";
+                }
+                // "yes": the sleeping PowerShell dies, its holder abandons the mutex, we take it over
+                File.WriteAllText(g4.PidFile, c1.Id + "\r\n" + c1.StartTime.ToFileTimeUtc() + "\r\n");
+                r4 = g4.Second(delegate (int p) { return false; }, delegate (int p) { return true; }, 500);
+                if (r4 != Got || !c1.WaitForExit(2000)) return "FAIL: да -> закрыть (" + r4 + "," + c1.HasExited + ")";
+                if (c2.HasExited || c3.HasExited) return "FAIL: убит чужой процесс";
+                try { g4.Mtx.ReleaseMutex(); } catch (Exception) { }
+                return "OK";
+            }
+            catch (Exception e) { return "FAIL: " + step + ": " + e.Message; }
+            finally
+            {
+                foreach (Process p in new Process[] { c1, c2, c3 }) { try { if (p != null && !p.HasExited) p.Kill(); } catch (Exception) { } }
+                try { Directory.Delete(tmp, true); } catch (Exception) { }
+            }
         }
     }
 }

@@ -12,5 +12,8 @@ namespace GammaCoop
             if (string.IsNullOrEmpty(why)) why = "нет файлов WebView2 (папка webview2)";
             return false;
         }
+
+        // the selftest of the window guard: without the window only the second-instance part
+        string RunWindowGuardSim() { return "\"a6Window\":\"" + Esc(InstanceGuard.Sim()) + "\""; }
     }
 }
